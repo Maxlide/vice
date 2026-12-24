@@ -1,0 +1,116 @@
+# Builds the Windows package of this fork and attaches it to a draft release.
+# Started by pushing a tag such as "fork-3.11-1". The draft has to be published
+# by hand after testing it.
+name: Fork Release
+on:
+  push:
+    tags:
+    - 'fork-*'
+permissions:
+  contents: read
+concurrency:
+  group: Fork Release ${{ github.ref }}
+
+jobs:
+  build:
+    name: Build Windows Package
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - run: git config --global core.autocrlf input
+        shell: bash
+
+      - name: Checkout Source
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # build-vice.ps1 gets the SVN revision from the tags
+          filter: blob:none
+
+      - name: Install Dependencies
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          # same packages as for GTK3 in build-main-on-push.yml, but without
+          # those that are only needed for libieee1284
+          install: >-
+            autotools
+            base-devel
+            git
+            flex
+            bison
+            dos2unix
+            mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-flac
+            mingw-w64-ucrt-x86_64-giflib
+            mingw-w64-ucrt-x86_64-glew
+            mingw-w64-ucrt-x86_64-gtk3
+            mingw-w64-ucrt-x86_64-icoutils
+            mingw-w64-ucrt-x86_64-lame
+            mingw-w64-ucrt-x86_64-libpcap
+            mingw-w64-ucrt-x86_64-libusb
+            mingw-w64-ucrt-x86_64-libvorbis
+            mingw-w64-ucrt-x86_64-mpg123
+            mingw-w64-ucrt-x86_64-ntldd
+            mingw-w64-ucrt-x86_64-pkg-config
+            mingw-w64-ucrt-x86_64-portaudio
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-xa65
+            mingw-w64-ucrt-x86_64-iconv
+            p7zip
+            subversion
+            unzip
+            zip
+
+      - name: Build
+        shell: pwsh
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: ./build-vice.ps1 -CommitsOnly -Msys $env:MSYS2_LOCATION -Jobs ([Environment]::ProcessorCount)
+
+      - name: Create Package
+        shell: msys2 {0}
+        run: bash .github/fork-release/package-windows.sh "$GITHUB_REF_NAME" dist
+
+      - name: Test Package
+        shell: pwsh
+        run: ./.github/fork-release/test-package.ps1 -Folder dist
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: package
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Create Draft Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Release Notes
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: .github/fork-release
+
+      - name: Download Artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: package
+          path: dist
+
+      - name: Create Draft Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum -c ./*.sha256)
+          gh release create "$GITHUB_REF_NAME" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --draft \
+              --title "VICE $GITHUB_REF_NAME" \
+              --notes-file .github/fork-release/release-notes.md
