@@ -1,4 +1,4 @@
-"""Client for VICE's binary monitor, including the commands of the branch feature/binmon-mcp.
+"""Client for VICE's binary monitor, including the commands added by this fork (branch work/3.11).
 
 The emulation is stopped whenever a command is processed and stays stopped until it is
 told to continue. This client keeps it that way, so nothing happens between two calls
@@ -152,7 +152,7 @@ class Vice:
             self.command(WARP_GET)
         except ViceError:
             self.close()
-            raise ViceError("This VICE lacks the commands of the branch feature/binmon-mcp") from None
+            raise ViceError("This VICE lacks the commands added by the fork this server belongs to. Build its branch work/3.11") from None
 
     def close(self):
         """Quit a VICE we started, only disconnect from any other. Tells what was done."""

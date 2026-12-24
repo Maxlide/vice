@@ -3,8 +3,9 @@
 Ein kleiner MCP-Server, mit dem ein KI-Assistent wie Claude den Commodore-Emulator VICE
 bedient: Programme starten, tippen, Bildschirm ansehen, Speicher lesen und ändern, debuggen.
 
-Er braucht ein VICE vom Branch `feature/binmon-mcp`, weil er dessen neue Binärmonitor-Befehle
-nutzt. Mit einem gewöhnlichen VICE 3.11 meldet er einen Fehler.
+Er braucht das VICE aus diesem Fork (Branch `work/3.11`), weil er dessen neue Binärmonitor-Befehle
+nutzt. Mit dem originalen VICE 3.11 meldet er einen Fehler. Wie du es baust, steht in der
+[README des Forks](../README.md#bauen-unter-windows).
 
 ## Einrichten
 
@@ -18,10 +19,10 @@ python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 ```
 
-In Claude Code anmelden:
+In Claude Code für alle Projekte anmelden, ebenfalls in diesem Ordner:
 
 ```powershell
-claude mcp add vice -- G:\Vice311Git\vice-mcp\.venv\Scripts\python.exe G:\Vice311Git\vice-mcp\server.py
+claude mcp add --scope user vice -- "$PWD\.venv\Scripts\python.exe" "$PWD\server.py"
 ```
 
 VICE wird in `..\build-ucrt64\vice\GTK3VICE-3.11-win64\bin` gesucht. Einen anderen Ordner gibt
