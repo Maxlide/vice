@@ -30,6 +30,7 @@
 #include "vice.h"
 
 #include <assert.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -211,6 +212,10 @@ struct binary_command_s {
     BINARY_COMMAND type;
 };
 typedef struct binary_command_s binary_command_t;
+
+/* Largest accepted command body. The largest sensible one is a "memory set" of
+   64KiB; anything beyond this limit is a client that lost synchronisation. */
+#define MON_BINARY_MAX_BODY_LENGTH  0x100000
 
 int monitor_binary_transmit(const unsigned char *buffer, size_t buffer_length)
 {
@@ -394,7 +399,7 @@ ui_jam_action_t monitor_binary_ui_jam_dialog(const char *format, ...)
 
     write_uint16(addr, response);
 
-    monitor_binary_response(0, e_MON_RESPONSE_JAM, e_MON_ERR_OK, MON_EVENT_ID, response);
+    monitor_binary_response(sizeof(response), e_MON_RESPONSE_JAM, e_MON_ERR_OK, MON_EVENT_ID, response);
 
     return UI_JAM_MONITOR;
 }
@@ -1034,7 +1039,9 @@ static void monitor_binary_process_resource_set(binary_command_t *command)
     uint8_t resource_value_length = resource_name[resource_name_length];
     char *resource_value = &resource_name[resource_name_length + 1];
 
-    if(resource_name_length < 1 || resource_value_length < 1 ||
+    /* only strings can be empty */
+    if(resource_name_length < 1 ||
+        (resource_value_length < 1 && resource_value_type != e_MON_RESOURCE_TYPE_STRING) ||
         command->length < 2 + resource_name_length + 1 + resource_value_length) {
         monitor_binary_error(e_MON_ERR_CMD_INVALID_LENGTH, command->request_id);
         return;
@@ -1048,6 +1055,11 @@ static void monitor_binary_process_resource_set(binary_command_t *command)
     if(resource_value_type == e_MON_RESOURCE_TYPE_STRING) {
         switch (resources_query_type(resource_name)) {
             case RES_INTEGER:
+                if (resource_value_length < 1) {
+                    monitor_binary_error(e_MON_ERR_INVALID_PARAMETER, command->request_id);
+                    return;
+                }
+                /* fall through */
             case RES_STRING:
                 if (resources_set_value_string(resource_name, resource_value) < 0) {
                     monitor_binary_error(e_MON_ERR_CMD_FAILURE, command->request_id);
@@ -1548,7 +1560,7 @@ static void monitor_binary_process_cpuhistory(binary_command_t *command)
     unsigned char *response;
     unsigned char *response_cursor;
     uint8_t instruction_length = 4;
-    uint16_t requested_count, count = 0;
+    uint32_t requested_count, count = 0;
     uint64_t response_size;
     int item_size = 2 + registers_per_row * (MON_REGISTER_ITEM_SIZE + 1) + 8 + 1 + instruction_length;
 
@@ -1574,21 +1586,26 @@ static void monitor_binary_process_cpuhistory(binary_command_t *command)
 
     if (requested_count < 1) {
         monitor_binary_error(e_MON_ERR_INVALID_PARAMETER, command->request_id);
-        log_message(LOG_DEFAULT, "monitor binary cpuhistory: Invalid count %u", count);
+        log_message(LOG_DEFAULT, "monitor binary cpuhistory: Invalid count %u", requested_count);
         return;
     }
 
-    current = mon_cpuhistory_seek(requested_count, memspace, memspace, memspace, memspace, memspace);
+    /* the number of records is limited by the size of the history anyway */
+    if (requested_count > INT_MAX) {
+        requested_count = INT_MAX;
+    }
+
+    current = mon_cpuhistory_seek((int)requested_count, memspace, memspace, memspace, memspace, memspace);
     while ((current = mon_cpuhistory_next(current, memspace, memspace, memspace, memspace, memspace))) {
         ++count;
-        response_size = 4 + count * (item_size + 1);
+        response_size = 4 + (uint64_t)count * (item_size + 1);
         if (response_size >= UINT32_MAX) {
             --count;
             break;
         }
     }
 
-    response_size = 4 + count * (item_size + 1);
+    response_size = 4 + (uint64_t)count * (item_size + 1);
     if (response_size > UINT32_MAX) {
         monitor_binary_error(e_MON_ERR_INVALID_PARAMETER, command->request_id);
         log_message(LOG_DEFAULT, "monitor binary cpuhistory: Response too long %"PRI_SIZE_T, response_size);
@@ -1644,7 +1661,7 @@ static void monitor_binary_process_cpuhistory(binary_command_t *command)
 
     response_cursor = write_uint32(count, response_cursor);
 
-    current = mon_cpuhistory_seek(count, memspace, memspace, memspace, memspace, memspace);
+    current = mon_cpuhistory_seek((int)count, memspace, memspace, memspace, memspace, memspace);
     while ((current = mon_cpuhistory_next(current, memspace, memspace, memspace, memspace, memspace))) {
         if(reg_a != NULL) {
             reg_a->val = current->reg_a;
@@ -1699,6 +1716,7 @@ static void monitor_binary_process_cpuhistory(binary_command_t *command)
     monitor_binary_response((uint32_t)response_size, e_MON_RESPONSE_CPUHISTORY_GET, e_MON_ERR_OK, command->request_id, response);
 
     lib_free(templates);
+    lib_free(regs);
     lib_free(response);
 }
 #else
@@ -2033,6 +2051,14 @@ int monitor_binary_get_command_line(void)
             remaining_header_size = 5;
         } else {
             continue;
+        }
+
+        if (body_length > MON_BINARY_MAX_BODY_LENGTH) {
+            log_error(LOG_DEFAULT,
+                      "monitor_network binary command: body length %u is too large, closing connection",
+                      body_length);
+            monitor_binary_quit();
+            return 0;
         }
 
         command_size = sizeof(api_version) + sizeof(body_length) + remaining_header_size + body_length + 1;

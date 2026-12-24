@@ -21875,7 +21875,7 @@ older clients, and for newer clients with longer commands
 it should be able to ignore the extra fields safely.
 
 @item byte 2-5: length
-Note that the command length does *not* count the STX, the command length, 
+Must not exceed 1 MiB, otherwise the connection is closed. Note that the command length does *not* count the STX, the command length,
 the command byte, or the request ID. Basically nothing in the header, 
 just the body.
 
@@ -22750,7 +22750,8 @@ RT | NL | RN[0] RN[1] ... RN[NL-1] | VL | RV[0] RV[1] ... RV[VL-1]
 @table @strong
 @item RT: 1 byte: Type of the resource value
 0x00: String, 0x01: Integer@*
-Strings will be interpreted if the destination is an Integer.
+Strings will be interpreted if the destination is an Integer. An empty string is
+accepted for string resources since VICE 3.12.
 
 @item NL: 1 byte: Resource name length
 
@@ -23178,6 +23179,8 @@ MS | HC HC HC HC
 @end itemize
 
 @item HC: 4 bytes: count of items to retrieve
+The number of returned items is limited by the size of the history. Before VICE
+3.12 only the lower 16 bits were used.
 
 @end table
 
@@ -23682,7 +23685,8 @@ RC RC [
 @node MON_RESPONSE_JAM
 @subsection JAM Response (0x61)
 
-When the CPU jams
+When the CPU jams. This event is only sent if the resource 'JAMAction' is 0 (ask),
+which is not the default. Before VICE 3.12 the response body was missing.
 
 Response type:
 
