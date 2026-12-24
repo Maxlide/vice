@@ -4,6 +4,10 @@ Unofficial fork of the Commodore emulator [VICE](https://vice-emu.sourceforge.io
 **release 3.11**. Its main additions are a CRT shader for Windows and remote control by AI
 assistants and other tools.
 
+**[Download for Windows](https://github.com/Maxlide/vice/releases)** (64 bit, GTK3): extract the ZIP file
+and start one of the emulators in the folder `bin`, for example `x64sc.exe`. The programs are not
+signed, so Windows may show a warning when you start them for the first time.
+
 > The changes are in the branch [`work/3.11`](https://github.com/Maxlide/vice/tree/work/3.11).
 > The code in the branch `main` is identical to the original.
 
@@ -64,8 +68,8 @@ program counter in the JAM event, and setting string resources to an empty strin
 
 ## Building on Windows
 
-This fork does not provide prebuilt packages. To build it you need [MSYS2](https://www.msys2.org/)
-with the UCRT64 packages listed in
+Prebuilt packages are available under [Releases](https://github.com/Maxlide/vice/releases). To build
+VICE yourself you need [MSYS2](https://www.msys2.org/) with the UCRT64 packages listed in
 [build-main-on-push.yml](https://github.com/Maxlide/vice/blob/work/3.11/.github/workflows/build-main-on-push.yml):
 
 ```powershell
