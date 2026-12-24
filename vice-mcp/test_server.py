@@ -167,6 +167,52 @@ class C64(unittest.IsolatedAsyncioTestCase):
                 await s.ok("vice_start", machine="xvic")
                 self.assertRegex(await s.fails("load_snapshot", path=state), "C64SC.*xvic")
 
+    async def test_autostart_and_drives(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            files = []
+            for word in ("EINS", "ZWEI"):
+                file = folder / f"{word}.prg"
+                file.write_bytes(bytes.fromhex("01080d080a009922") + word.encode() * 2 + bytes.fromhex("22000000"))
+                files += ["-write", file, word.lower()]
+            disk = folder / "disk.d64"
+            subprocess.run([BIN / "c1541", "-format", "disk,01", "d64", disk, *files], check=True, capture_output=True)
+            program = (folder / "EINS.prg").read_bytes()
+            tape = folder / "band.t64"
+            tape.write_bytes(b"C64S tape image file".ljust(32, b"\0") + bytes.fromhex("0001010001000000") + b"BAND".ljust(24)
+                             + bytes.fromhex("01820108") + (0x801 + len(program) - 2).to_bytes(2, "little") + b"\0\0"
+                             + (96).to_bytes(4, "little") + b"\0" * 4 + b"EINS".ljust(16) + program[2:])
+            for name in ("kaputt.d64", "kaputt.tap", "kaputt.t64", "kaputt.crt"):
+                (folder / name).write_bytes(b"kaputt")
+            async with Session() as s:
+                await s.ok("vice_start")
+                for index, word in ((0, "EINSEINS"), (1, "EINSEINS"), (2, "ZWEIZWEI")):
+                    self.assertIn(word, (await s.ok("autostart", path=str(disk), file_index=index, frames=1200)).upper())
+                error = (await s.fails("autostart", path=str(disk), file_index=3)).upper()
+                self.assertTrue("FILE 3" in error and '"ZWEI"' in error, error)
+                self.assertIn("negative", await s.fails("autostart", path=str(disk), file_index=-1))
+                for name in ("kaputt.d64", "kaputt.tap", "kaputt.t64", "kaputt.crt"):
+                    self.assertIn("image", await s.fails("autostart", path=str(folder / name)), name)
+                self.assertIn("EINSEINS", (await s.ok("autostart", path=str(tape), frames=1200)).upper())
+                self.assertIn("out of range", await s.fails("attach_image", path=str(disk), unit=-1))
+                # drive 9 is off, the hint tells how to change that
+                await s.ok("reset")
+                self.assertEqual("Attached.", await s.ok("attach_image", path=str(disk)))
+                self.assertIn("one drive at a time", await s.fails("attach_image", path=str(disk), unit=9))
+                await s.ok("detach_image")
+                self.assertIn("switched off", await s.ok("attach_image", path=str(disk), unit=9))
+                self.assertIn("NOT PRESENT", (await s.ok("type_text", text='load"zwei",9\n')).upper())
+                hint = await s.ok("attach_image", path=str(disk), unit=9)
+                kind = hint.split("value ")[1].split(",")[0]
+                await s.ok("change_setting", name="Drive9Type", value=kind)
+                self.assertEqual("Attached.", await s.ok("attach_image", path=str(disk), unit=9))
+                await s.ok("run", frames=200)
+                await s.ok("type_text", text='load"zwei",9\n')
+                await s.ok("run", frames=600)
+                self.assertIn("ZWEIZWEI", (await s.ok("type_text", text="run\n")).upper())
+                self.assertEqual("VICE has quit.", await s.ok("vice_stop"))
+                self.assertIn("not running", await s.ok("vice_stop"))
+
     async def test_screen_text(self):
         async with Session() as s:
             lines = (await s.ok("vice_start")).split("\n")
@@ -215,6 +261,11 @@ class Machines(unittest.IsolatedAsyncioTestCase):
             self.assertIn("56", await s.ok("type_text", text="print 7*8\n"))
             await s.ok("step", count=3)
             await s.ok("monitor_command", command="io")
+            with tempfile.TemporaryDirectory() as folder:
+                disk = Path(folder) / "neun.d64"
+                subprocess.run([BIN / "c1541", "-format", "neun,01", "d64", disk], check=True, capture_output=True)
+                self.assertIn("name Drive9Type", await s.ok("attach_image", path=str(disk), unit=9))
+                await s.ok("vice_stop")
 
 
 def _machine_test(machine):
@@ -244,13 +295,22 @@ class Connect(unittest.IsolatedAsyncioTestCase):
                             break
                     await s.ok("run", frames=200)
                     self.assertIn("42", await s.ok("type_text", text="print 6*7\n"))
-                    await s.ok("vice_stop")
+                    # Our checkpoints are removed, the ones of the user stay, even where VICE has given
+                    # the number of one of ours to them.
+                    await s.ok("add_checkpoint", start="ea31")
+                    await s.ok("monitor_command", command="del 1")
+                    await s.ok("monitor_command", command="break c123")
+                    await s.ok("add_checkpoint", start="c456")
+                    stopped = await s.ok("vice_stop")
+                    self.assertEqual("Disconnected, VICE runs on. Checkpoints deleted there: exec $c456.", stopped)
                     self.assertIn("not running", await s.ok("status"))
                     self.assertIsNone(process.poll())
                     # VICE runs on after we left
                     await s.ok("vice_connect", port=port)
+                    left = await s.ok("list_checkpoints")
+                    self.assertTrue("c123" in left and "c456" not in left, left)
                     first = await s.ok("read_memory", start="a0", length=3)
-                    await s.ok("vice_stop")
+                    self.assertEqual("Disconnected, VICE runs on.", await s.ok("vice_stop"))
                     await asyncio.sleep(0.5)
                     await s.ok("vice_connect", port=port)
                     self.assertNotEqual(first, await s.ok("read_memory", start="a0", length=3))

@@ -20,6 +20,9 @@ HERE = Path(__file__).resolve().parent
 WORK = HERE / "work"
 DEFAULT_BIN = HERE.parent / "build-ucrt64/vice/GTK3VICE-3.11-win64/bin"
 MACHINES = ("x64sc", "x128", "xvic", "xpet", "xplus4", "xcbm2", "xcbm5x0", "x64dtv", "xscpu64")
+# Files with these names have to be valid images. VICE would autostart anything else as a program.
+DISK_SUFFIXES = {".d64", ".d67", ".d71", ".d80", ".d81", ".d82", ".g64", ".g71", ".p64", ".x64", ".d1m", ".d2m", ".d4m"}
+TAPE_SUFFIXES = {".t64", ".tap"}
 # Where the video chip tells with bit 5 that it shows a bitmap, as (bank, address)
 BITMAP_FLAG = {"x64sc": ("io", 0xD011), "x128": ("io", 0xD011), "x64dtv": ("io", 0xD011), "xscpu64": ("io", 0xD011),
                "xcbm5x0": ("io", 0xD811), "xplus4": ("", 0xFF06)}
@@ -90,6 +93,7 @@ class Vice:
         self.machine = None
         self.free_running = False
         self.events = []
+        self.checkpoints = {}  # the ones we have set, number: description
         self._buffer = b""
         self._request_id = 0
         self._job = None
@@ -151,7 +155,15 @@ class Vice:
             raise ViceError("This VICE lacks the commands of the branch feature/binmon-mcp") from None
 
     def close(self):
-        """Quit a VICE we started, only disconnect from any other."""
+        """Quit a VICE we started, only disconnect from any other. Tells what was done."""
+        if not self.sock and not self.process:
+            return "VICE was not running."
+        result = "VICE has quit."
+        if self.sock and not self.process:
+            result = "Disconnected, VICE runs on."
+            removed = self._remove_checkpoints()
+            if removed:
+                result += f" Checkpoints deleted there: {', '.join(removed)}."
         try:
             if self.sock:
                 self.command(QUIT if self.process else EXIT, timeout=3)
@@ -167,6 +179,26 @@ class Vice:
                 self.process.wait()
         self.sock = self.process = self.machine = None
         self.free_running = False
+        self.checkpoints = {}
+        return result
+
+    def _remove_checkpoints(self):
+        """Delete our checkpoints, they would stop the VICE of the user later on."""
+        removed = []
+        try:
+            self.command(PING, timeout=3)
+            for number, description in self.checkpoints.items():
+                try:
+                    # the number may belong to a checkpoint of the user by now
+                    if self.describe_checkpoint(number) == description:
+                        self.command(CHECKPOINT_DELETE, struct.pack("<I", number))
+                        removed.append(description)
+                except ViceError:
+                    if not self.sock:
+                        break
+        except ViceError:
+            pass
+        return removed
 
     # --- protocol ---------------------------------------------------------
 
@@ -435,6 +467,7 @@ class Vice:
             except ViceError as error:
                 self.delete_checkpoint(number)
                 raise ViceError(f"{error}\nThe condition must look like A == $05, with == to compare.") from None
+        self.checkpoints[number] = self.describe_checkpoint(number)
         return number
 
     def describe_checkpoint(self, number):
@@ -446,6 +479,7 @@ class Vice:
 
     def delete_checkpoint(self, number):
         self.command(CHECKPOINT_DELETE, struct.pack("<I", number))
+        self.checkpoints.pop(number, None)
 
     def reset(self, hard=False):
         """Reset and wait until BASIC is ready."""
@@ -480,7 +514,17 @@ class Vice:
 
     def attach(self, path, unit=8, drive=0):
         name = self._filename(path)
-        self.command(ATTACH, struct.pack("<BBH", unit, drive, len(name)) + name)
+        try:
+            self.command(ATTACH, struct.pack("<BBH", unit, drive, len(name)) + name)
+        except ViceError as error:
+            if 8 <= unit <= 11 and self.sock:
+                raise ViceError(f"{error}. An image can only be in one drive at a time.") from None
+            raise
+
+    def drive_is_off(self, unit):
+        # with a trap device VICE serves the KERNAL itself, without an emulated drive
+        return (8 <= unit <= 11 and self.get_setting(f"Drive{unit}Type") == 0
+                and self.get_setting(f"TrapDevice{unit}") == 0)
 
     def detach(self, unit=8, drive=0):
         self.command(DETACH, bytes([unit, drive]))
@@ -490,14 +534,33 @@ class Vice:
             raise ViceError("The path is too long for VICE")
         return bytes([len(name)]) + name
 
+    def _check_image(self, path):
+        """Refuse a file that is named like an image but isn't one."""
+        suffix = Path(path).suffix.lower()
+        if suffix in DISK_SUFFIXES or suffix in TAPE_SUFFIXES:
+            # autostart attaches it to this unit anyway
+            self.attach(path, 8 if suffix in DISK_SUFFIXES else 1)
+        elif suffix == ".crt":
+            with open(Path(path).expanduser(), "rb") as file:
+                if b"CARTRIDGE" not in file.read(16):
+                    raise ViceError(f"{path} is not a cartridge image")
+
     def autostart(self, path, run=True, index=0):
+        if not 0 <= index <= 0xFFFF:
+            raise ViceError("file_index must not be negative or above 65535")
         body = struct.pack("<BH", run, index) + self._short(self._filename(path))
+        self._check_image(path)
         # When it has started the program, VICE restores the warp mode of this moment. That
         # happens in the middle of a run, so it has to be on or the rest would be slow.
         before = self.command(WARP_GET)
         self.command(WARP_SET, b"\1")
         try:
             self.command(AUTOSTART, body)
+        except ViceError as error:
+            if index and self.sock and Path(path).suffix.lower() in DISK_SUFFIXES:
+                raise ViceError(f"VICE cannot start file {index} of this disk ({error}). Files count from 1. "
+                                f"The disk contains:\n{self.monitor('list')[1]}") from None
+            raise ViceError(f"VICE cannot start {path} ({error})") from None
         finally:
             if self.sock:
                 self.command(WARP_SET, before)

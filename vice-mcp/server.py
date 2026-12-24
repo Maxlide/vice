@@ -1,6 +1,7 @@
 """MCP server that lets an AI assistant operate the Commodore emulator VICE."""
 
 import functools
+import struct
 import threading
 from typing import Literal
 
@@ -42,6 +43,8 @@ def tool(function):
                 return result
             except (ViceError, OSError) as error:
                 raise ToolError(str(error)) from error
+            except struct.error as error:
+                raise ToolError(f"A number is out of range: {error}") from error
     return mcp.tool(structured_output=False)(wrapper)
 
 
@@ -75,9 +78,9 @@ def vice_connect(port: int = 6502) -> str:
 
 @tool
 def vice_stop() -> str:
-    """Quit the emulator, or disconnect if it was not started by vice_start. Anything not saved is lost."""
-    vice.close()
-    return "Stopped."
+    """Quit the emulator, anything not saved is lost. One that was not started by vice_start runs on:
+    this only disconnects from it and deletes the checkpoints that add_checkpoint has set there."""
+    return vice.close()
 
 
 @tool
@@ -164,7 +167,8 @@ def screen_text() -> str:
 @tool
 def autostart(path: str, run_program: bool = True, file_index: int = 0, frames: int = 500) -> str:
     """Load a program or a disk, tape or cartridge image, start it, and run for a number of frames.
-    This resets the machine. file_index selects a file of a disk image, 0 is the first."""
+    This resets the machine. file_index selects a file of a disk image: 1 is the first in
+    the directory, 2 the second and so on. 0 loads "*", which is normally the first one, too."""
     vice.autostart(path, run_program, file_index)
     return f"{vice.run(frames)}\n{vice.screen_text()}"
 
@@ -174,6 +178,10 @@ def attach_image(path: str, unit: int = 8, drive: Literal[0, 1] = 0) -> str:
     """Insert a disk (unit 8 to 11), tape (unit 1) or cartridge (unit 32) image without starting it.
     Programs may write to the image. A cartridge resets the machine at the next run."""
     vice.attach(path, unit, drive)
+    if vice.drive_is_off(unit):
+        kind = vice.get_setting("Drive8Type") or 1541
+        return (f"Attached, but drive {unit} is switched off and programs cannot use it. "
+                f"Switch it on with change_setting, name Drive{unit}Type, value {kind}, and then attach the image again.")
     return "Attached."
 
 

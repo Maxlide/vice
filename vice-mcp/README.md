@@ -36,6 +36,7 @@ die Umgebungsvariable `VICE_BIN` an.
   `joystick`, `autostart` und `reset` lassen sie eine Weile laufen und halten sie danach an.
 - Relative Pfade bei `save_snapshot` und `load_snapshot` beziehen sich auf `work\`.
 - `vice_connect` verbindet sich mit einem VICE, das du selbst mit `-binarymonitor` gestartet hast.
+  `vice_stop` trennt dort nur die Verbindung und löscht die Haltepunkte, die der Server gesetzt hat.
 - Endet der Server, endet auch das von ihm gestartete VICE. Nicht Gespeichertes geht verloren.
 
 | Bereich | Werkzeuge |
