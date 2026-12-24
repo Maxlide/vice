@@ -19,6 +19,8 @@ new files only after "git add".
   -s, --start         start x64sc after the build
   -j, --jobs N        number of parallel compiler processes
   -d, --dir FOLDER    build folder (default: ~/vice-build)
+      --prefix PATH   build for an installation in PATH, e.g. /usr, to create a
+                      package. The files are put in FOLDER/package instead.
   -h, --help          show this help
 
 The programs are installed in FOLDER/install/bin, root is not needed.
@@ -29,7 +31,7 @@ fail() { echo "ERROR: $*" >&2; exit 1; }
 
 commits_only=0 rebuild=0 start=0
 jobs=$(nproc); jobs=$((jobs > 3 ? jobs - 2 : 1))
-build=$HOME/vice-build
+build=$HOME/vice-build prefix=''
 while [ $# -gt 0 ]; do
     case $1 in
         -c|--commits-only) commits_only=1 ;;
@@ -37,6 +39,7 @@ while [ $# -gt 0 ]; do
         -s|--start) start=1 ;;
         -j|--jobs) [ $# -ge 2 ] || fail "$1 needs a number"; jobs=$2; shift ;;
         -d|--dir) [ $# -ge 2 ] || fail "$1 needs a folder"; build=$2; shift ;;
+        --prefix) [[ ${2:-} == /* ]] || fail "$1 needs an absolute path"; prefix=$2; shift ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; fail "Unknown option: $1" ;;
     esac
@@ -50,7 +53,13 @@ build=$(realpath -m -- "$build")
 [[ $build != *[[:space:]]* ]] || fail "The build folder must not contain spaces: $build"
 case $build/ in "$repo"/*) fail "The build folder must be outside of the repository: $build" ;; esac
 src=$build/src
-prefix=$build/install
+destdir=''
+if [ -n "$prefix" ]; then
+    [ $start = 0 ] || fail "--start is not possible together with --prefix"
+    destdir=$build/package
+else
+    prefix=$build/install
+fi
 
 # WSL appends the Windows PATH. Programs from there are not wanted, and
 # searching those folders makes configure slow.
@@ -116,6 +125,9 @@ mpg123.h --with-mpg123 libmpg123-dev
 lame/lame.h --with-lame libmp3lame-dev
 portaudio.h --with-portaudio portaudio19-dev
 EOF
+# Link LAME like the other libraries. By default VICE loads libmp3lame.so while
+# running, a file that only the development package contains.
+[[ " ${options[*]} " != *' --with-lame '* ]] || options+=(--with-static-lame)
 if [ ${#optional[@]} -gt 0 ]; then
     echo "Note: building without some audio features. To get them: sudo apt install ${optional[*]}"
 fi
@@ -179,6 +191,7 @@ git -C "$src" read-tree --reset -u "$tree"
 # --- build -------------------------------------------------------------------
 
 cd "$src/vice"
+configure=$rebuild
 
 step() {
     local name=$1 log=$2; shift 2
@@ -190,22 +203,25 @@ step() {
     exit 1
 }
 
-if [ $rebuild = 1 ] && [ -f Makefile ]; then
+# Configure again when the options have changed, e.g. after installing packages.
+# The old files have to go then, make does not notice different compiler options.
+[ "$(cat .configured 2>/dev/null)" = "${options[*]}" ] || configure=1
+if [ $configure = 1 ] && [ -f Makefile ]; then
     step 'Cleaning the old build' clean.log make -s --no-print-directory clean
 fi
 if [ $rebuild = 1 ] || [ ! -f configure ]; then
     step 'Running autogen' autogen.log ./autogen.sh
 fi
-# Configure again when the options have changed, e.g. after installing packages.
-if [ $rebuild = 1 ] || [ ! -f Makefile ] || [ "$(cat .configured 2>/dev/null)" != "${options[*]}" ]; then
+if [ $configure = 1 ] || [ ! -f Makefile ]; then
     rm -f config.cache .configured
     step 'Configuring' configure.out ./configure -C "${options[@]}"
     echo "${options[*]}" > .configured
 fi
 step "Compiling with $jobs processes" make.log make "-j$jobs" -s --no-print-directory
-step 'Installing' install.log make -s --no-print-directory install
+[ -z "$destdir" ] || rm -rf "$destdir"
+step 'Installing' install.log make -s --no-print-directory "DESTDIR=$destdir" install
 
-printf 'Finished after %02d:%02d minutes: %s\n' $((SECONDS / 60)) $((SECONDS % 60)) "$prefix/bin"
+printf 'Finished after %02d:%02d minutes: %s\n' $((SECONDS / 60)) $((SECONDS % 60)) "$destdir$prefix/bin"
 if [ $start = 1 ]; then
     exec 9>&-
     exec "$prefix/bin/x64sc"

@@ -1,4 +1,4 @@
-# Builds the Windows package of this fork and attaches it to a draft release.
+# Builds the packages of this fork and attaches them to a draft release.
 # Started by pushing a tag such as "fork-3.11-1". The draft has to be published
 # by hand after testing it.
 name: Fork Release
@@ -12,7 +12,7 @@ concurrency:
   group: Fork Release ${{ github.ref }}
 
 jobs:
-  build:
+  build_windows:
     name: Build Windows Package
     runs-on: windows-latest
     timeout-minutes: 90
@@ -80,14 +80,79 @@ jobs:
       - name: Upload Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: package
+          name: package-windows
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  build_linux:
+    name: Build Linux Package
+    # The package fits the Ubuntu version it is built on, so don't use "latest".
+    # Use the same version for the container in "Test Package".
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout Source
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # build-vice.sh gets the SVN revision from the tags
+          filter: blob:none
+
+      - name: Install Dependencies
+        # everything that build-vice.sh asks for, including the optional packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+              autoconf \
+              automake \
+              build-essential \
+              byacc \
+              dos2unix \
+              dpkg-dev \
+              file \
+              flex \
+              gawk \
+              libasound2-dev \
+              libcurl4-openssl-dev \
+              libevdev-dev \
+              libflac-dev \
+              libgif-dev \
+              libglew-dev \
+              libgtk-3-dev \
+              libmp3lame-dev \
+              libmpg123-dev \
+              libpcap-dev \
+              libpng-dev \
+              libpulse-dev \
+              libusb-1.0-0-dev \
+              libvorbis-dev \
+              pkg-config \
+              portaudio19-dev \
+              texinfo \
+              xa65
+
+      - name: Build
+        run: bash build-vice.sh --commits-only --prefix /usr --jobs "$(nproc)"
+
+      - name: Create Package
+        run: bash .github/fork-release/package-linux.sh "$GITHUB_REF_NAME" dist
+
+      - name: Test Package
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" ubuntu:24.04 \
+              bash /repo/.github/fork-release/test-package-linux.sh /repo/dist
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: package-linux
           path: dist
           if-no-files-found: error
           retention-days: 7
 
   release:
     name: Create Draft Release
-    needs: build
+    needs: [build_windows, build_linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -97,10 +162,11 @@ jobs:
         with:
           sparse-checkout: .github/fork-release
 
-      - name: Download Artifact
+      - name: Download Artifacts
         uses: actions/download-artifact@v8
         with:
-          name: package
+          pattern: package-*
+          merge-multiple: true
           path: dist
 
       - name: Create Draft Release

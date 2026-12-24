@@ -4,9 +4,13 @@ Unofficial fork of the Commodore emulator [VICE](https://vice-emu.sourceforge.io
 **release 3.11**. Its main additions are a CRT shader for Windows and remote control by AI
 assistants and other tools.
 
-**[Download for Windows](https://github.com/Maxlide/vice/releases)** (64 bit, GTK3): extract the ZIP file
-and start one of the emulators in the folder `bin`, for example `x64sc.exe`. The programs are not
-signed, so Windows may show a warning when you start them for the first time.
+**[Download for Windows and Ubuntu 24.04](https://github.com/Maxlide/vice/releases)** (64 bit, GTK3).
+
+- **Windows:** extract the ZIP file and start one of the emulators in the folder `bin`, for example
+  `x64sc.exe`. The programs are not signed, so Windows may show a warning when you start them for
+  the first time.
+- **Ubuntu 24.04:** install the package with `sudo apt install ./VICE-*.deb` and start for example
+  `x64sc`. This also works in WSL.
 
 > The changes are in the branch [`work/3.11`](https://github.com/Maxlide/vice/tree/work/3.11).
 > The code in the branch `main` is identical to the original.
