@@ -22201,16 +22201,21 @@ mentioned above.
 * MON_CMD_UNDUMP::
 * MON_CMD_RESOURCE_GET::
 * MON_CMD_RESOURCE_SET::
+* MON_CMD_RESOURCE_LIST::
+* MON_CMD_WARP_GET::
+* MON_CMD_WARP_SET::
 * MON_CMD_ADVANCE_INSTRUCTIONS::
 * MON_CMD_KEYBOARD_FEED::
 * MON_CMD_EXECUTE_UNTIL_RETURN::
 * MON_CMD_KEYMATRIX_SET::
+* MON_CMD_RUN_FOR::
 * MON_CMD_PING::
 * MON_CMD_BANKS_AVAILABLE::
 * MON_CMD_REGISTERS_AVAILABLE::
 * MON_CMD_DISPLAY_GET::
 * MON_CMD_VICE_INFO::
 * MON_CMD_CPUHISTORY_GET::
+* MON_CMD_LAST_ERROR_GET::
 * MON_CMD_PALETTE_GET::
 * MON_CMD_JOYPORT_SET::
 * MON_CMD_JOYSTICK_SET::
@@ -22219,6 +22224,9 @@ mentioned above.
 * MON_CMD_QUIT::
 * MON_CMD_RESET::
 * MON_CMD_AUTOSTART::
+* MON_CMD_ATTACH::
+* MON_CMD_DETACH::
+* MON_CMD_MONITOR_COMMAND::
 @end menu
 
 @node MON_CMD_MEM_GET
@@ -22774,6 +22782,113 @@ Currently empty.
 @end example
 @*
 
+@node MON_CMD_RESOURCE_LIST
+@subsection Resource List (0x53)
+
+Get the names and types of all resources of the running emulator. Use
+@ref{MON_CMD_RESOURCE_GET} to get the values.
+
+Minimum VICE version: 3.12
+
+Command body:
+
+@example
+Always empty
+@end example
+@*
+
+Response type:
+
+0x53: MON_RESPONSE_RESOURCE_LIST
+
+Response body:
+
+@example
+RC RC [
+  IS[0] @{ RT[0] | NL[0] | RN[0][0] RN[0][1] ... RN[0][NL-1] @}
+  ...
+  IS[RC-1] @{ ... @}
+]
+@end example
+@*
+
+@table @strong
+@item RC: 2 bytes: The resource count
+
+@item IS: 1 byte: Item size, excluding this byte
+
+@item RT: 1 byte: Type of the resource value
+0x00: String, 0x01: Integer
+
+@item NL: 1 byte: Resource name length
+
+@item RN: NL bytes: The resource name
+
+@end table
+
+@node MON_CMD_WARP_GET
+@subsection Warp get (0x54)
+
+Get the state of warp mode.
+
+Minimum VICE version: 3.12
+
+Command body:
+
+@example
+Always empty
+@end example
+@*
+
+Response type:
+
+0x54: MON_RESPONSE_WARP_GET
+
+Response body:
+
+@example
+WM
+@end example
+@*
+
+@table @strong
+@item WM: 1 byte: Warp mode
+0x00: off, 0x01: on
+
+@end table
+
+@node MON_CMD_WARP_SET
+@subsection Warp set (0x55)
+
+Turn warp mode on or off. In contrast to the resource 'InitialWarpMode', which is
+only used when the emulator starts, this has an immediate effect.
+
+Minimum VICE version: 3.12
+
+Command body:
+
+@example
+WM
+@end example
+@*
+
+@table @strong
+@item WM: 1 byte: Warp mode
+0x00: off, 0x01: on
+
+@end table
+
+Response type:
+
+0x55: MON_RESPONSE_WARP_SET
+
+Response body:
+
+@example
+Currently empty.
+@end example
+@*
+
 @node MON_CMD_ADVANCE_INSTRUCTIONS
 @subsection Advance Instructions (0x71)
 
@@ -22899,6 +23014,53 @@ RW | CL | ST | FR FR
 Response type:
 
 0x74: MON_RESPONSE_KEYMATRIX_SET
+
+Response body:
+
+@example
+Currently empty.
+@end example
+@*
+
+@node MON_CMD_RUN_FOR
+@subsection Run for (0x75)
+
+Leave the monitor, let the emulation run for a number of cycles or frames, then
+enter the monitor again. The duration doesn't depend on the speed of the
+emulation or on the host.
+
+The end of the run is announced by a @ref{MON_RESPONSE_RUN_FINISHED} event. It is
+followed by the usual events for entering the monitor. If the monitor is entered
+earlier for any other reason, like a checkpoint or another command from the
+client, the run ends at this point.
+
+The monitor can only be entered between two instructions, so the machine may run
+for some cycles more than requested.
+
+If the machine is reset during the run then counting starts over. This makes it
+possible to attach a cartridge or to autostart a program, both of which reset the
+machine when the monitor is left, and then run for a given time.
+
+Minimum VICE version: 3.12
+
+Command body:
+
+@example
+UN | CO CO CO CO
+@end example
+@*
+
+@table @strong
+@item UN: 1 byte: Unit
+0x00: cycles of the main CPU clock, 0x01: frames
+
+@item CO: 4 bytes: How many cycles or frames to run, must not be zero
+
+@end table
+
+Response type:
+
+0x75: MON_RESPONSE_RUN_FOR
 
 Response body:
 
@@ -23253,6 +23415,44 @@ This is a fixed length and must be interpreted by the client.
 
 @end table
 
+@node MON_CMD_LAST_ERROR_GET
+@subsection Last error get (0x87)
+
+Get a description of the most recent error response. Errors stay available until
+the next one occurs.
+
+Minimum VICE version: 3.12
+
+Command body:
+
+@example
+Always empty
+@end example
+@*
+
+Response type:
+
+0x87: MON_RESPONSE_LAST_ERROR_GET
+
+Response body:
+
+@example
+EC | CT | TL TL | ET[0] ET[1] ... ET[TL-1]
+@end example
+@*
+
+@table @strong
+@item EC: 1 byte: The error code, 0x00 if there was no error yet
+
+@item CT: 1 byte: The type of the command that failed
+
+@item TL: 2 bytes: Length of the description
+
+@item ET: TL bytes: The description
+This is meant to be read by humans, the wording may change.
+
+@end table
+
 @node MON_CMD_PALETTE_GET
 @subsection Palette get (0x91)
 
@@ -23540,6 +23740,141 @@ Currently empty.
 @end example
 @*
 
+@node MON_CMD_ATTACH
+@subsection Attach (0xd1)
+
+Attach a disk, tape or cartridge image. An already attached image is replaced. In
+contrast to @ref{MON_CMD_AUTOSTART} no program is started and the machine
+is not reset, except for cartridges: these may reset the machine when the monitor is
+left, depending on the settings.
+
+Minimum VICE version: 3.12
+
+Command body:
+
+@example
+UN | DN | FL FL | FN[0] FN[1] ... FN[FL-1]
+@end example
+@*
+
+@table @strong
+@item UN: 1 byte: Device number
+
+@itemize
+@item 1: Tape
+@item 2: Second tape (PET only)
+@item 8 to 11: Disk
+@item 32: Cartridge
+@end itemize
+
+@item DN: 1 byte: Drive number
+0x01 for the second drive of a dual drive, otherwise 0x00
+
+@item FL: 2 bytes: Length of filename
+
+@item FN: FL bytes: Filename
+
+@end table
+
+Response type:
+
+0xd1: MON_RESPONSE_ATTACH
+
+Response body:
+
+@example
+Currently empty.
+@end example
+@*
+
+@node MON_CMD_DETACH
+@subsection Detach (0xd2)
+
+Detach a disk, tape or cartridge image. It is not an error if there is none.
+
+Minimum VICE version: 3.12
+
+Command body:
+
+@example
+UN | DN
+@end example
+@*
+
+@table @strong
+@item UN: 1 byte: Device number
+
+@itemize
+@item 1: Tape
+@item 2: Second tape (PET only)
+@item 8 to 11: Disk
+@item 32: Cartridge
+@end itemize
+
+@item DN: 1 byte: Drive number
+0x01 for the second drive of a dual drive, otherwise 0x00
+
+@end table
+
+Response type:
+
+0xd2: MON_RESPONSE_DETACH
+
+Response body:
+
+@example
+Currently empty.
+@end example
+@*
+
+@node MON_CMD_MONITOR_COMMAND
+@subsection Monitor command (0xe1)
+
+Execute a single line in the text monitor and get its output. This makes commands
+available which have no binary counterpart. Prefer the binary commands where they
+exist, the format of the text output may change.
+
+Commands that leave the text monitor, like @code{g} or @code{x}, also resume the
+emulation here. Output that is generated later is not returned.
+
+Minimum VICE version: 3.12
+
+Command body:
+
+@example
+CL CL | CS[0] CS[1] ... CS[CL-1]
+@end example
+@*
+
+@table @strong
+@item CL: 2 bytes: Length of the command line
+
+@item CS: CL bytes: The command line, without line break
+
+@end table
+
+Response type:
+
+0xe1: MON_RESPONSE_MONITOR_COMMAND
+
+Response body:
+
+@example
+RC | OL OL OL OL | OS[0] OS[1] ... OS[OL-1]
+@end example
+@*
+
+@table @strong
+@item RC: 1 byte: Result
+0x00: The line was understood, 0x01: syntax error. Other errors can only be seen
+in the output.
+
+@item OL: 4 bytes: Length of the output
+
+@item OS: OL bytes: The output
+
+@end table
+
 @node Binary Responses
 @section Responses
 
@@ -23554,6 +23889,7 @@ distinguished from regular requests.
 * MON_RESPONSE_JAM::
 * MON_RESPONSE_STOPPED::
 * MON_RESPONSE_RESUMED::
+* MON_RESPONSE_RUN_FINISHED::
 @end menu
 
 @node MON_RESPONSE_INVALID
@@ -23747,6 +24083,37 @@ PC PC
 
 @end table
 
+
+@node MON_RESPONSE_RUN_FINISHED
+@subsection Run Finished Response (0x64)
+
+A run started by @ref{MON_CMD_RUN_FOR} has ended.
+
+Minimum VICE version: 3.12
+
+Response type:
+
+0x64: MON_RESPONSE_RUN_FINISHED
+
+Response body:
+
+@example
+RS | RC | ID ID ID ID | CL CL CL CL CL CL CL CL
+@end example
+@*
+
+@table @strong
+@item RS: 1 byte: Reason
+0x00: The requested time has passed, 0x01: the monitor was entered earlier
+
+@item RC: 1 byte: How often the machine was reset during the run
+0xff also stands for any higher number.
+
+@item ID: 4 bytes: The request ID of the command that started the run
+
+@item CL: 8 bytes: Number of cycles since the start of the run or the last reset
+
+@end table
 
 @node Binary Example Projects
 @section Example Projects

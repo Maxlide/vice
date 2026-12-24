@@ -241,6 +241,64 @@ static int mon_out_buffered(const char *buffer, int mode, int maxlen)
     return rv;
 }
 
+#ifdef HAVE_NETWORK
+/* While capturing, monitor output is collected here instead of being sent to
+   the user interface or the remote monitor. */
+static char *capture_buffer = NULL;
+static size_t capture_size = 0;
+static size_t capture_used = 0;
+static bool capturing = false;
+
+/*! \internal \brief Start collecting all monitor output */
+void mon_capture_start(void)
+{
+    capture_size = 1024;
+    capture_used = 0;
+    capture_buffer = lib_malloc(capture_size);
+    capturing = true;
+}
+
+/*! \internal \brief Stop collecting monitor output
+
+ \param length  receives the length of the output, excluding the final NUL
+
+ \return the collected output, must be freed with lib_free()
+*/
+char *mon_capture_stop(size_t *length)
+{
+    char *result = capture_buffer;
+
+    result[capture_used] = '\0';
+    *length = capture_used;
+    capture_buffer = NULL;
+    capturing = false;
+
+    return result;
+}
+
+static bool out_is_remote(void)
+{
+    return capturing || monitor_is_remote();
+}
+
+/* send already converted output to whoever wants it as plain text */
+static int out_transmit(const char *buffer, size_t length)
+{
+    if (!capturing) {
+        return monitor_network_transmit(buffer, length);
+    }
+
+    if (capture_used + length >= capture_size) {
+        capture_size = (capture_used + length + 1) * 2;
+        capture_buffer = lib_realloc(capture_buffer, capture_size);
+    }
+    memcpy(&capture_buffer[capture_used], buffer, length);
+    capture_used += length;
+
+    return (int)length;
+}
+#endif
+
 int mon_out(const char *format, ...)
 {
     va_list ap;
@@ -252,8 +310,8 @@ int mon_out(const char *format, ...)
     va_end(ap);
 
 #ifdef HAVE_NETWORK
-    if (monitor_is_remote()) {
-        rc = monitor_network_transmit(buffer, strlen(buffer));
+    if (out_is_remote()) {
+        rc = out_transmit(buffer, strlen(buffer));
     } else {
 #endif
         rc = mon_out_buffered(buffer, 0, (int)strlen(buffer));
@@ -282,12 +340,12 @@ int mon_petscii_out(int maxlen, const char *format, ...)
     va_end(ap);
 
 #ifdef HAVE_NETWORK
-    if (monitor_is_remote()) {
+    if (out_is_remote()) {
         int n;
         for (n = 0; n < maxlen; n++) {
             buffer[n] = charset_p_toascii(buffer[n], CONVERT_WITH_CTRLCODES);
         }
-        rc = monitor_network_transmit(buffer, maxlen);
+        rc = out_transmit(buffer, maxlen);
     } else {
 #endif
         rc = mon_out_buffered(buffer, 1, maxlen);
@@ -316,7 +374,7 @@ int mon_petscii_upper_out(int maxlen, const char *format, ...)
     va_end(ap);
 
 #ifdef HAVE_NETWORK
-    if (monitor_is_remote()) {
+    if (out_is_remote()) {
         int n, c;
         for (n = 0; n < maxlen; n++) {
             c = buffer[n];
@@ -327,7 +385,7 @@ int mon_petscii_upper_out(int maxlen, const char *format, ...)
             }
             buffer[n] = charset_p_toascii(c, CONVERT_WITH_CTRLCODES);
         }
-        rc = monitor_network_transmit(buffer, maxlen);
+        rc = out_transmit(buffer, maxlen);
     } else {
 #endif
         rc = mon_out_buffered(buffer, 3, maxlen);
@@ -356,13 +414,13 @@ int mon_scrcode_out(int maxlen, const char *format, ...)
     va_end(ap);
 
 #ifdef HAVE_NETWORK
-    if (monitor_is_remote()) {
+    if (out_is_remote()) {
         int n, c;
         for (n = 0; n < maxlen; n++) {
             c = charset_screencode_to_petscii(buffer[n]);
             buffer[n] = charset_p_toascii(c, CONVERT_WITH_CTRLCODES);
         }
-        rc = monitor_network_transmit(buffer, maxlen);
+        rc = out_transmit(buffer, maxlen);
     } else {
 #endif
         rc = mon_out_buffered(buffer, 2, maxlen);
@@ -391,13 +449,13 @@ int mon_scrcode_upper_out(int maxlen, const char *format, ...)
     va_end(ap);
 
 #ifdef HAVE_NETWORK
-    if (monitor_is_remote()) {
+    if (out_is_remote()) {
         int n, c;
         for (n = 0; n < maxlen; n++) {
             c = charset_screencode_to_petscii(buffer[n]);
             buffer[n] = charset_p_toascii(c, CONVERT_WITH_CTRLCODES);
         }
-        rc = monitor_network_transmit(buffer, maxlen);
+        rc = out_transmit(buffer, maxlen);
     } else {
 #endif
         rc = mon_out_buffered(buffer, 4, maxlen);

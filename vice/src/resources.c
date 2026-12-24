@@ -391,6 +391,27 @@ void resources_shutdown(void)
     lib_free(vice_config_file);
 }
 
+/** \brief  Get number of registered resources
+ *
+ * \return  number of resources, valid indexes for resources_get_name_by_index()
+ *          are 0 up to and excluding this number
+ */
+unsigned int resources_get_count(void)
+{
+    return num_resources;
+}
+
+/** \brief  Get name of a resource by its index
+ *
+ * \param[in]   index   index in the list of registered resources
+ *
+ * \return  resource name (owned by the resources) or `NULL` when out of range
+ */
+const char *resources_get_name_by_index(unsigned int index)
+{
+    return (index < num_resources) ? resources[index].name : NULL;
+}
+
 resource_type_t resources_query_type(const char *name)
 {
     resource_ram_t *res;

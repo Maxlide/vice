@@ -415,82 +415,102 @@ void mon_file_verify(const char *filename, int device, MON_ADDR start_addr, bool
 }
 
 
-void mon_attach(const char *filename, int device)
+static bool tape_device_supported(int device)
 {
+    if (device == 2) {
+        return machine_class == VICE_MACHINE_PET;
+    }
+    return machine_class != VICE_MACHINE_C64DTV && machine_class != VICE_MACHINE_SCPU64;
+}
+
+mon_attach_result_t mon_attach_image(const char *filename, int device, int drive)
+{
+    int ret;
+
     switch (device) {
         case 1:
-            if (machine_class == VICE_MACHINE_C64DTV || machine_class == VICE_MACHINE_SCPU64) {
-                mon_out("Unimplemented.\n");
-            } else if (tape_image_attach(device, filename)) {
-                mon_out("Failed.\n");
-            }
-            break;
         case 2:
-            if (machine_class != VICE_MACHINE_PET) {
-                mon_out("Unimplemented.\n");
-            } else if (tape_image_attach(device, filename)) {
-                mon_out("Failed.\n");
+            if (!tape_device_supported(device)) {
+                return e_MON_ATTACH_UNIMPLEMENTED;
             }
+            ret = tape_image_attach(device, filename);
             break;
         case 8:
         case 9:
         case 10:
         case 11:
-            /* TODO: drive 1? */
-            if (file_system_attach_disk(device, 0, filename)) {
-                mon_out("Failed.\n");
-            }
+            ret = file_system_attach_disk(device, drive, filename);
             break;
         case 32:
-            if (mon_cart_cmd.cartridge_attach_image != NULL) {
-                if ((mon_cart_cmd.cartridge_attach_image)(CARTRIDGE_CRT, filename)) {
-                    mon_out("Failed.\n");
-                }
-            } else {
-                mon_out("Unsupported.\n");
+            if (mon_cart_cmd.cartridge_attach_image == NULL) {
+                return e_MON_ATTACH_UNSUPPORTED;
             }
+            ret = (mon_cart_cmd.cartridge_attach_image)(CARTRIDGE_CRT, filename);
             break;
         default:
+            return e_MON_ATTACH_UNKNOWN_DEVICE;
+    }
+    return ret ? e_MON_ATTACH_FAILED : e_MON_ATTACH_OK;
+}
+
+mon_attach_result_t mon_detach_image(int device, int drive)
+{
+    switch (device) {
+        case 1:
+        case 2:
+            if (!tape_device_supported(device)) {
+                return e_MON_ATTACH_UNIMPLEMENTED;
+            }
+            tape_image_detach(device);
+            break;
+        case 8:
+        case 9:
+        case 10:
+        case 11:
+            file_system_detach_disk(device, drive);
+            break;
+        case 32:
+            if (mon_cart_cmd.cartridge_detach_image == NULL) {
+                return e_MON_ATTACH_UNSUPPORTED;
+            }
+            (mon_cart_cmd.cartridge_detach_image)(-1); /* FIXME: param should be cart id, -1 detaches all */
+            break;
+        default:
+            return e_MON_ATTACH_UNKNOWN_DEVICE;
+    }
+    return e_MON_ATTACH_OK;
+}
+
+static void report_attach_result(mon_attach_result_t result, int device)
+{
+    switch (result) {
+        case e_MON_ATTACH_OK:
+            break;
+        case e_MON_ATTACH_FAILED:
+            mon_out("Failed.\n");
+            break;
+        case e_MON_ATTACH_UNIMPLEMENTED:
+            mon_out("Unimplemented.\n");
+            break;
+        case e_MON_ATTACH_UNSUPPORTED:
+            mon_out("Unsupported.\n");
+            break;
+        case e_MON_ATTACH_UNKNOWN_DEVICE:
             mon_out("Unknown device %i.\n", device);
             break;
     }
 }
 
+void mon_attach(const char *filename, int device)
+{
+    /* TODO: drive 1? */
+    report_attach_result(mon_attach_image(filename, device, 0), device);
+}
+
 void mon_detach(int device)
 {
-    switch (device) {
-        case 1:
-            if (machine_class == VICE_MACHINE_C64DTV || machine_class == VICE_MACHINE_SCPU64) {
-                mon_out("Unimplemented.\n");
-            } else {
-                tape_image_detach(device);
-            }
-            break;
-        case 2:
-            if (machine_class != VICE_MACHINE_PET) {
-                mon_out("Unimplemented.\n");
-            } else {
-                tape_image_detach(device);
-            }
-            break;
-        case 8:
-        case 9:
-        case 10:
-        case 11:
-            /* TODO: drive 1? */
-            file_system_detach_disk(device, 0);
-            break;
-        case 32:
-            if (mon_cart_cmd.cartridge_detach_image != NULL) {
-                (mon_cart_cmd.cartridge_detach_image)(-1); /* FIXME: param should be cart id, -1 detaches all */
-            } else {
-                mon_out("Unsupported.\n");
-            }
-            break;
-        default:
-            mon_out("Unknown device %i.\n", device);
-            break;
-    }
+    /* TODO: drive 1? */
+    report_attach_result(mon_detach_image(device, 0), device);
 }
 
 int mon_autostart(const char *image_name,

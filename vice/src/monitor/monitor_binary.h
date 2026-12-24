@@ -43,6 +43,8 @@ void monitor_binary_event_opened(void);
 void monitor_binary_event_closed(void);
 
 void monitor_check_binary(void);
+void monitor_binary_vsync_hook(void);
+void monitor_binary_reset_hook(void);
 
 ssize_t monitor_binary_receive(unsigned char *buffer, size_t buffer_length);
 int monitor_binary_transmit(const unsigned char *buffer, size_t buffer_length);

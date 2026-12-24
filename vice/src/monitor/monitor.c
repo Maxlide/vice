@@ -379,6 +379,8 @@ static bool is_machine_ready(void)
 
 void monitor_reset_hook(void)
 {
+    monitor_binary_reset_hook();
+
     if (init_break_mode == ON_RESET) {
         init_break_mode = NONE;
 
@@ -391,6 +393,7 @@ void monitor_reset_hook(void)
 void monitor_vsync_hook(void)
 {
     mon_input_vsync_hook();
+    monitor_binary_vsync_hook();
 
     if (init_break_mode == ON_READY) {
         /*

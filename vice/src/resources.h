@@ -165,6 +165,8 @@ int resources_get_int_sprintf(const char *name, int *value_return, ...) VICE_ATT
 int resources_get_string_sprintf(const char *name, const char **value_return, ...) VICE_ATTR_RESPRINTF;
 int resources_get_default_value(const char *name, void *value_return);
 resource_type_t resources_query_type(const char *name);
+unsigned int resources_get_count(void);
+const char *resources_get_name_by_index(unsigned int index);
 int resources_save(const char *fname);
 
 /* load resources from a file, keep existing settings */

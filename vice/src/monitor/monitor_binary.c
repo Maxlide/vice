@@ -31,9 +31,11 @@
 
 #include <assert.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "alarm.h"
 #include "archdep_defs.h"
 #include "cmdline.h"
 #include "drive.h"
@@ -49,15 +51,18 @@
 #include "util.h"
 #include "vicesocket.h"
 #include "machine.h"
+#include "maincpu.h"
 #include "screenshot.h"
 #include "machine-video.h"
 #include "palette.h"
+#include "vsync.h"
 
 #include "mon_memmap.h"
 #include "mon_breakpoint.h"
 #include "mon_file.h"
 #include "mon_input.h"
 #include "mon_register.h"
+#include "mon_util.h"
 
 #include "version.h"
 
@@ -103,11 +108,15 @@ enum t_binary_command {
 
     e_MON_CMD_RESOURCE_GET = 0x51,
     e_MON_CMD_RESOURCE_SET = 0x52,
+    e_MON_CMD_RESOURCE_LIST = 0x53,
+    e_MON_CMD_WARP_GET = 0x54,
+    e_MON_CMD_WARP_SET = 0x55,
 
     e_MON_CMD_ADVANCE_INSTRUCTIONS = 0x71,
     e_MON_CMD_KEYBOARD_FEED = 0x72,
     e_MON_CMD_EXECUTE_UNTIL_RETURN = 0x73,
     e_MON_CMD_KEYMATRIX_SET = 0x74,
+    e_MON_CMD_RUN_FOR = 0x75,
 
     e_MON_CMD_PING = 0x81,
     e_MON_CMD_BANKS_AVAILABLE = 0x82,
@@ -115,6 +124,7 @@ enum t_binary_command {
     e_MON_CMD_DISPLAY_GET = 0x84,
     e_MON_CMD_VICE_INFO = 0x85,
     e_MON_CMD_CPUHISTORY_GET = 0x86,
+    e_MON_CMD_LAST_ERROR_GET = 0x87,
 
     e_MON_CMD_PALETTE_GET = 0x91,
 
@@ -127,6 +137,11 @@ enum t_binary_command {
     e_MON_CMD_QUIT = 0xbb,
     e_MON_CMD_RESET = 0xcc,
     e_MON_CMD_AUTOSTART = 0xdd,
+
+    e_MON_CMD_ATTACH = 0xd1,
+    e_MON_CMD_DETACH = 0xd2,
+
+    e_MON_CMD_MONITOR_COMMAND = 0xe1,
 };
 typedef enum t_binary_command BINARY_COMMAND;
 
@@ -150,15 +165,20 @@ enum t_binary_response {
 
     e_MON_RESPONSE_RESOURCE_GET = 0x51,
     e_MON_RESPONSE_RESOURCE_SET = 0x52,
+    e_MON_RESPONSE_RESOURCE_LIST = 0x53,
+    e_MON_RESPONSE_WARP_GET = 0x54,
+    e_MON_RESPONSE_WARP_SET = 0x55,
 
     e_MON_RESPONSE_JAM = 0x61,
     e_MON_RESPONSE_STOPPED = 0x62,
     e_MON_RESPONSE_RESUMED = 0x63,
+    e_MON_RESPONSE_RUN_FINISHED = 0x64,
 
     e_MON_RESPONSE_ADVANCE_INSTRUCTIONS = 0x71,
     e_MON_RESPONSE_KEYBOARD_FEED = 0x72,
     e_MON_RESPONSE_EXECUTE_UNTIL_RETURN = 0x73,
     e_MON_RESPONSE_KEYMATRIX_SET = 0x74,
+    e_MON_RESPONSE_RUN_FOR = 0x75,
 
     e_MON_RESPONSE_PING = 0x81,
     e_MON_RESPONSE_BANKS_AVAILABLE = 0x82,
@@ -166,6 +186,7 @@ enum t_binary_response {
     e_MON_RESPONSE_DISPLAY_GET = 0x84,
     e_MON_RESPONSE_VICE_INFO = 0x85,
     e_MON_RESPONSE_CPUHISTORY_GET = 0x86,
+    e_MON_RESPONSE_LAST_ERROR_GET = 0x87,
 
     e_MON_RESPONSE_PALETTE_GET = 0x91,
 
@@ -178,6 +199,11 @@ enum t_binary_response {
     e_MON_RESPONSE_QUIT = 0xbb,
     e_MON_RESPONSE_RESET = 0xcc,
     e_MON_RESPONSE_AUTOSTART = 0xdd,
+
+    e_MON_RESPONSE_ATTACH = 0xd1,
+    e_MON_RESPONSE_DETACH = 0xd2,
+
+    e_MON_RESPONSE_MONITOR_COMMAND = 0xe1,
 };
 typedef enum t_binary_response BINARY_RESPONSE;
 
@@ -217,6 +243,39 @@ typedef struct binary_command_s binary_command_t;
    64KiB; anything beyond this limit is a client that lost synchronisation. */
 #define MON_BINARY_MAX_BODY_LENGTH  0x100000
 
+/* Unit of the count of a timed run */
+enum t_run_unit {
+    e_RUN_UNIT_CYCLES = 0x00,
+    e_RUN_UNIT_FRAMES = 0x01
+};
+
+/* Why a timed run ended */
+enum t_run_result {
+    e_RUN_RESULT_COMPLETED = 0x00,
+    e_RUN_RESULT_INTERRUPTED = 0x01
+};
+
+/* State of the timed run ("run for" command) */
+static enum {
+    RUN_NONE,       /* no timed run */
+    RUN_ACTIVE,     /* emulation is running and being counted */
+    RUN_DONE        /* finished, the trap that opens the monitor is pending */
+} run_state = RUN_NONE;
+
+static alarm_t *run_alarm = NULL;
+static enum t_run_unit run_unit;
+static uint32_t run_count;
+static uint32_t run_frames_left;
+static uint32_t run_request_id;
+static uint8_t run_resets;
+static CLOCK run_start_clk;
+
+/* Details about the most recent error */
+static char *last_error_text = NULL;
+static uint8_t last_error_code = 0;
+static uint8_t last_error_command = 0;
+static uint8_t current_command = 0;
+
 int monitor_binary_transmit(const unsigned char *buffer, size_t buffer_length)
 {
     int error = 0;
@@ -234,8 +293,11 @@ int monitor_binary_transmit(const unsigned char *buffer, size_t buffer_length)
     return error;
 }
 
+static void run_cancel(void);
+
 static void monitor_binary_quit(void)
 {
+    run_cancel();
     vice_network_socket_close(connected_socket);
     connected_socket = NULL;
 }
@@ -290,7 +352,8 @@ static int monitor_binary_data_available(void)
 
 void monitor_check_binary(void)
 {
-    if (monitor_binary_data_available()) {
+    /* the end of a timed run is about to open the monitor already */
+    if (run_state != RUN_DONE && monitor_binary_data_available()) {
         monitor_startup_trap();
     }
 }
@@ -319,7 +382,6 @@ static unsigned char *write_uint32(uint32_t input, unsigned char *output) {
     return output + 4;
 }
 
-#ifdef FEATURE_CPUMEMHISTORY
 /*! \internal \brief Write uint64 to buffer and return pointer to byte after */
 static unsigned char *write_uint64(uint64_t input, unsigned char *output) {
     for (int i = 0 ; i < 8 ; i++) {
@@ -328,7 +390,6 @@ static unsigned char *write_uint64(uint64_t input, unsigned char *output) {
 
     return output + 8;
 }
-#endif
 
 /*! \internal \brief Write string to buffer and return pointer to byte after */
 static unsigned char *write_string(uint8_t length, unsigned char *input, unsigned char *output) {
@@ -367,9 +428,52 @@ static void monitor_binary_response(uint32_t length, BINARY_RESPONSE response_ty
     }
 }
 
+static const char *error_description(BINARY_ERROR errorcode)
+{
+    switch (errorcode) {
+        case e_MON_ERR_OK:
+            return "OK";
+        case e_MON_ERR_OBJECT_MISSING:
+            return "Object does not exist";
+        case e_MON_ERR_INVALID_MEMSPACE:
+            return "Invalid memspace";
+        case e_MON_ERR_CMD_INVALID_LENGTH:
+            return "Invalid command length";
+        case e_MON_ERR_INVALID_PARAMETER:
+            return "Invalid parameter";
+        case e_MON_ERR_CMD_INVALID_API_VERSION:
+            return "Unsupported API version";
+        case e_MON_ERR_CMD_INVALID_TYPE:
+            return "Unknown command";
+        case e_MON_ERR_CMD_FAILURE:
+            return "Command failed";
+    }
+    return "Unknown error";
+}
+
+/*! \internal \brief Send an error response and remember a description of it
+
+ \param errorcode   error code sent to the client
+ \param request_id  ID of the request
+ \param format      printf style description, for the "last error get" command
+*/
+static void monitor_binary_error_text(BINARY_ERROR errorcode, uint32_t request_id, const char *format, ...)
+{
+    va_list ap;
+
+    lib_free(last_error_text);
+    va_start(ap, format);
+    last_error_text = lib_mvsprintf(format, ap);
+    va_end(ap);
+    last_error_code = (uint8_t)errorcode;
+    last_error_command = current_command;
+
+    monitor_binary_response(0, 0, errorcode, request_id, NULL);
+}
+
 static void monitor_binary_error(BINARY_ERROR errorcode, uint32_t request_id)
 {
-    monitor_binary_response(0, 0, errorcode, request_id, NULL);
+    monitor_binary_error_text(errorcode, request_id, "%s", error_description(errorcode));
 }
 
 static void monitor_binary_response_stopped(uint32_t request_id)
@@ -499,8 +603,148 @@ static void monitor_binary_response_register_info(uint32_t request_id, MEMSPACE 
     lib_free(regs);
 }
 
+/* ------------------------------------------------------------------------- */
+/* Timed run: let the emulation run for a number of cycles or frames */
+
+static void run_cancel(void)
+{
+    if (run_alarm != NULL) {
+        alarm_unset(run_alarm);
+    }
+    run_state = RUN_NONE;
+}
+
+static void run_trap(uint16_t addr, void *unused_data)
+{
+    /* something else may have opened the monitor in the meantime */
+    if (run_state == RUN_DONE) {
+        monitor_startup(e_default_space);
+    }
+}
+
+/* The monitor can only be opened between two instructions, so this happens at
+   the end of the current one. */
+static void run_done(void)
+{
+    if (run_alarm != NULL) {
+        alarm_unset(run_alarm);
+    }
+    run_state = RUN_DONE;
+    interrupt_maincpu_trigger_trap(run_trap, NULL);
+}
+
+static void run_alarm_handler(CLOCK offset, void *data)
+{
+    run_done();
+}
+
+/* (re)start counting from the current clock */
+static void run_start_counting(void)
+{
+    run_state = RUN_ACTIVE;
+    run_start_clk = maincpu_clk;
+
+    if (run_unit == e_RUN_UNIT_CYCLES) {
+        if (run_alarm == NULL) {
+            run_alarm = alarm_new(maincpu_alarm_context, "BinaryMonitorRun", run_alarm_handler, NULL);
+        }
+        alarm_set(run_alarm, maincpu_clk + run_count);
+    } else {
+        run_frames_left = run_count;
+    }
+}
+
+/*! \internal \brief called at the end of each frame */
+void monitor_binary_vsync_hook(void)
+{
+    if (run_state != RUN_ACTIVE) {
+        return;
+    }
+
+    if (maincpu_clk < run_start_clk) {
+        /* The clock went backwards without a reset: a snapshot was loaded. The
+           alarm would be far off now, so start over. */
+        run_start_counting();
+    } else if (run_unit == e_RUN_UNIT_FRAMES && --run_frames_left == 0) {
+        run_done();
+    }
+}
+
+/*! \internal \brief called when the machine was reset
+
+ Autostarting or attaching a cartridge resets the machine right after leaving
+ the monitor, and the reset also resets the clock. Counting starts over, so the
+ run always ends the requested time after the last reset.
+*/
+void monitor_binary_reset_hook(void)
+{
+    if (run_state == RUN_ACTIVE) {
+        if (run_resets < UINT8_MAX) {
+            run_resets++;
+        }
+        run_start_counting();
+    } else if (run_state == RUN_DONE) {
+        /* the reset removed the pending trap */
+        interrupt_maincpu_trigger_trap(run_trap, NULL);
+    }
+}
+
+/* Tell the client that the timed run is over. Whatever opened the monitor, the
+   run does not continue afterwards. */
+static void run_report_finished(void)
+{
+    unsigned char response[14];
+
+    if (run_state == RUN_NONE) {
+        return;
+    }
+
+    response[0] = (run_state == RUN_DONE) ? e_RUN_RESULT_COMPLETED : e_RUN_RESULT_INTERRUPTED;
+    response[1] = run_resets;
+    write_uint32(run_request_id, &response[2]);
+    write_uint64((uint64_t)(maincpu_clk - run_start_clk), &response[6]);
+    run_cancel();
+
+    monitor_binary_response(sizeof(response), e_MON_RESPONSE_RUN_FINISHED, e_MON_ERR_OK, MON_EVENT_ID, response);
+}
+
+static void monitor_binary_process_run_for(binary_command_t *command)
+{
+    uint8_t unit = command->body[0];
+    uint32_t count;
+
+    if (command->length < 5) {
+        monitor_binary_error(e_MON_ERR_CMD_INVALID_LENGTH, command->request_id);
+        return;
+    }
+
+    count = little_endian_to_uint32(&command->body[1]);
+
+    if (unit != e_RUN_UNIT_CYCLES && unit != e_RUN_UNIT_FRAMES) {
+        monitor_binary_error_text(e_MON_ERR_INVALID_PARAMETER, command->request_id, "Unknown unit %u", unit);
+        return;
+    }
+    if (count == 0) {
+        monitor_binary_error_text(e_MON_ERR_INVALID_PARAMETER, command->request_id, "Count must not be 0");
+        return;
+    }
+
+    run_unit = (enum t_run_unit)unit;
+    run_count = count;
+    run_request_id = command->request_id;
+    run_resets = 0;
+    run_start_counting();
+
+    exit_mon = exit_mon_continue;
+
+    monitor_binary_response(0, e_MON_RESPONSE_RUN_FOR, e_MON_ERR_OK, command->request_id, NULL);
+}
+
+/* ------------------------------------------------------------------------- */
+
 /*! \internal \brief called when the monitor is opened */
 void monitor_binary_event_opened(void) {
+    run_report_finished();
     /* FIXME */
     monitor_binary_response_register_info(MON_EVENT_ID, e_comp_space);
     monitor_binary_response_stopped(MON_EVENT_ID);
@@ -682,6 +926,9 @@ static void monitor_binary_process_condition_set(binary_command_t *command)
     unsigned char *cond;
     size_t cmd_length;
     char *cmd;
+    char *output;
+    size_t output_length;
+    int ret;
 
     unsigned char *body = command->body;
     uint32_t brknum = little_endian_to_uint32(body);
@@ -710,15 +957,19 @@ static void monitor_binary_process_condition_set(binary_command_t *command)
 
     sprintf(cmd, cmd_fmt, brknum, cond);
 
-    if (parse_and_execute_line(cmd) != 0) {
-        monitor_binary_error(e_MON_ERR_CMD_FAILURE, command->request_id);
-        lib_free(cmd);
+    mon_capture_start();
+    ret = parse_and_execute_line(cmd);
+    output = mon_capture_stop(&output_length);
+    lib_free(cmd);
+
+    if (ret != 0) {
+        monitor_binary_error_text(e_MON_ERR_CMD_FAILURE, command->request_id, "%s", output);
+        lib_free(output);
         return;
     }
+    lib_free(output);
 
     monitor_binary_response(0, e_MON_RESPONSE_CONDITION_SET, e_MON_ERR_OK, command->request_id, NULL);
-
-    lib_free(cmd);
 }
 
 static void monitor_binary_process_advance_instructions(binary_command_t *command)
@@ -1552,7 +1803,7 @@ static void monitor_binary_process_cpuhistory(binary_command_t *command)
     mon_reg_list_t *reg_y = NULL;
     mon_reg_list_t *reg_sp = NULL;
     mon_reg_list_t *reg_flags = NULL;
-    mon_reg_list_t *reg_pc = NULL;
+    mon_reg_list_t *reg_pc_item = NULL;
     mon_reg_list_t *reg_lin = NULL;
     mon_reg_list_t *reg_cyc = NULL;
     int i, j;
@@ -1629,7 +1880,7 @@ static void monitor_binary_process_cpuhistory(binary_command_t *command)
             continue;
         } else if (id == e_PC) {
             set_reg = true;
-            reg_pc = reg;
+            reg_pc_item = reg;
         } else if (id == e_A) {
             set_reg = true;
             reg_a = reg;
@@ -1678,8 +1929,8 @@ static void monitor_binary_process_cpuhistory(binary_command_t *command)
         if (reg_flags != NULL) {
             reg_flags->val = current->reg_st;
         }
-        if (reg_pc != NULL) {
-            reg_pc->val = current->addr;
+        if (reg_pc_item != NULL) {
+            reg_pc_item->val = current->addr;
         }
         if (reg_lin != NULL) {
             reg_lin->val = 0xffff;
@@ -1856,6 +2107,208 @@ static void monitor_binary_process_mem_set(binary_command_t *command)
 }
 
 
+static void monitor_binary_process_resource_list(binary_command_t *command)
+{
+    unsigned int count = resources_get_count();
+    unsigned int i;
+    unsigned char *response;
+    unsigned char *response_cursor;
+    size_t response_size = 2;
+
+    for (i = 0; i < count; i++) {
+        response_size += 1 + 1 + 1 + strlen(resources_get_name_by_index(i));
+    }
+
+    response = lib_malloc(response_size);
+    response_cursor = write_uint16((uint16_t)count, response);
+
+    for (i = 0; i < count; i++) {
+        const char *name = resources_get_name_by_index(i);
+        uint8_t name_length = (uint8_t)strlen(name);
+
+        *response_cursor++ = (uint8_t)(1 + 1 + name_length);
+        *response_cursor++ = (resources_query_type(name) == RES_STRING)
+                             ? e_MON_RESOURCE_TYPE_STRING : e_MON_RESOURCE_TYPE_INT;
+        response_cursor = write_string(name_length, (unsigned char *)name, response_cursor);
+    }
+
+    monitor_binary_response((uint32_t)response_size, e_MON_RESPONSE_RESOURCE_LIST, e_MON_ERR_OK, command->request_id, response);
+
+    lib_free(response);
+}
+
+static void monitor_binary_process_warp_get(binary_command_t *command)
+{
+    unsigned char response[1];
+
+    response[0] = vsync_get_warp_mode() ? 1 : 0;
+
+    monitor_binary_response(sizeof(response), e_MON_RESPONSE_WARP_GET, e_MON_ERR_OK, command->request_id, response);
+}
+
+static void monitor_binary_process_warp_set(binary_command_t *command)
+{
+    uint8_t enable = command->body[0];
+
+    if (command->length < 1) {
+        monitor_binary_error(e_MON_ERR_CMD_INVALID_LENGTH, command->request_id);
+        return;
+    }
+    if (enable > 1) {
+        monitor_binary_error(e_MON_ERR_INVALID_PARAMETER, command->request_id);
+        return;
+    }
+
+    vsync_set_warp_mode(enable);
+
+    monitor_binary_response(0, e_MON_RESPONSE_WARP_SET, e_MON_ERR_OK, command->request_id, NULL);
+}
+
+static void monitor_binary_process_last_error_get(binary_command_t *command)
+{
+    size_t length = (last_error_text != NULL) ? strlen(last_error_text) : 0;
+    unsigned char *response;
+
+    if (length > UINT16_MAX) {
+        length = UINT16_MAX;
+    }
+
+    response = lib_malloc(4 + length);
+    response[0] = last_error_code;
+    response[1] = last_error_command;
+    write_uint16((uint16_t)length, &response[2]);
+    if (length > 0) {
+        memcpy(&response[4], last_error_text, length);
+    }
+
+    monitor_binary_response((uint32_t)(4 + length), e_MON_RESPONSE_LAST_ERROR_GET, e_MON_ERR_OK, command->request_id, response);
+
+    lib_free(response);
+}
+
+/* Check the device of an attach or detach command, reports the error itself */
+static bool check_attach_device(binary_command_t *command, uint8_t unit, uint8_t drive)
+{
+    if (machine_class == VICE_MACHINE_VSID) {
+        monitor_binary_error_text(e_MON_ERR_CMD_FAILURE, command->request_id, "VSID has no media devices");
+        return false;
+    }
+    if (drive > 0 && (drive > 1 || unit < 8 || unit > 11 || !drive_is_dualdrive_by_devnr(unit))) {
+        monitor_binary_error_text(e_MON_ERR_OBJECT_MISSING, command->request_id, "Device %u has no drive %u", unit, drive);
+        return false;
+    }
+    return true;
+}
+
+static void respond_attach_result(binary_command_t *command, BINARY_RESPONSE response_type, mon_attach_result_t result, uint8_t unit)
+{
+    switch (result) {
+        case e_MON_ATTACH_OK:
+            monitor_binary_response(0, response_type, e_MON_ERR_OK, command->request_id, NULL);
+            break;
+        case e_MON_ATTACH_FAILED:
+            monitor_binary_error_text(e_MON_ERR_CMD_FAILURE, command->request_id,
+                                      "Cannot attach image to device %u, file missing or not a supported image", unit);
+            break;
+        case e_MON_ATTACH_UNIMPLEMENTED:
+        case e_MON_ATTACH_UNSUPPORTED:
+            monitor_binary_error_text(e_MON_ERR_OBJECT_MISSING, command->request_id,
+                                      "This machine has no device %u", unit);
+            break;
+        case e_MON_ATTACH_UNKNOWN_DEVICE:
+            monitor_binary_error_text(e_MON_ERR_OBJECT_MISSING, command->request_id, "Unknown device %u", unit);
+            break;
+    }
+}
+
+static void monitor_binary_process_attach(binary_command_t *command)
+{
+    unsigned char *body = command->body;
+    uint8_t unit = body[0];
+    uint8_t drive = body[1];
+    uint16_t filename_length = little_endian_to_uint16(&body[2]);
+    char *filename = (char *)&body[4];
+
+    if (command->length < 4 || filename_length < 1 || command->length < 4u + filename_length) {
+        monitor_binary_error(e_MON_ERR_CMD_INVALID_LENGTH, command->request_id);
+        return;
+    }
+
+    if (!check_attach_device(command, unit, drive)) {
+        return;
+    }
+
+    /* This should be changed later if other fields are added after it */
+    filename[filename_length] = '\0';
+
+    respond_attach_result(command, e_MON_RESPONSE_ATTACH, mon_attach_image(filename, unit, drive), unit);
+}
+
+static void monitor_binary_process_detach(binary_command_t *command)
+{
+    uint8_t unit = command->body[0];
+    uint8_t drive = command->body[1];
+
+    if (command->length < 2) {
+        monitor_binary_error(e_MON_ERR_CMD_INVALID_LENGTH, command->request_id);
+        return;
+    }
+
+    if (!check_attach_device(command, unit, drive)) {
+        return;
+    }
+
+    respond_attach_result(command, e_MON_RESPONSE_DETACH, mon_detach_image(unit, drive), unit);
+}
+
+static void monitor_binary_process_monitor_command(binary_command_t *command)
+{
+    uint16_t line_length = little_endian_to_uint16(&command->body[0]);
+    char *line = (char *)&command->body[2];
+    unsigned char *response;
+    char *output;
+    size_t output_length;
+    size_t i;
+    int ret;
+
+    if (command->length < 2 || line_length < 1 || command->length < 2u + line_length) {
+        monitor_binary_error(e_MON_ERR_CMD_INVALID_LENGTH, command->request_id);
+        return;
+    }
+
+    for (i = 0; i < line_length; i++) {
+        if (line[i] == '\0' || line[i] == '\n' || line[i] == '\r') {
+            monitor_binary_error_text(e_MON_ERR_INVALID_PARAMETER, command->request_id, "Only a single line is allowed");
+            return;
+        }
+    }
+
+    /* This should be changed later if other fields are added after it */
+    line[line_length] = '\0';
+
+    mon_stop_output = 0;
+    mon_capture_start();
+    ret = parse_and_execute_line(line);
+    if (asm_mode) {
+        /* an empty line leaves the assembler, which would treat the next
+           command as an instruction otherwise */
+        char empty_line[] = "";
+
+        parse_and_execute_line(empty_line);
+    }
+    output = mon_capture_stop(&output_length);
+
+    response = lib_malloc(5 + output_length);
+    response[0] = (ret != 0) ? 1 : 0;
+    write_uint32((uint32_t)output_length, &response[1]);
+    memcpy(&response[5], output, output_length);
+
+    monitor_binary_response((uint32_t)(5 + output_length), e_MON_RESPONSE_MONITOR_COMMAND, e_MON_ERR_OK, command->request_id, response);
+
+    lib_free(response);
+    lib_free(output);
+}
+
 static void monitor_binary_process_command(unsigned char * pbuffer)
 {
     BINARY_COMMAND command_type;
@@ -1864,6 +2317,7 @@ static void monitor_binary_process_command(unsigned char * pbuffer)
     command.api_version = (uint8_t)pbuffer[1];
 
     command.request_id = little_endian_to_uint32(&pbuffer[6]);
+    current_command = pbuffer[10];
 
     if ((command.api_version < 0x01) || (command.api_version > 0x02)) {
         monitor_binary_error(e_MON_ERR_CMD_INVALID_API_VERSION, command.request_id);
@@ -1918,6 +2372,12 @@ static void monitor_binary_process_command(unsigned char * pbuffer)
         monitor_binary_process_resource_get(&command);
     } else if (command_type == e_MON_CMD_RESOURCE_SET) {
         monitor_binary_process_resource_set(&command);
+    } else if (command_type == e_MON_CMD_RESOURCE_LIST) {
+        monitor_binary_process_resource_list(&command);
+    } else if (command_type == e_MON_CMD_WARP_GET) {
+        monitor_binary_process_warp_get(&command);
+    } else if (command_type == e_MON_CMD_WARP_SET) {
+        monitor_binary_process_warp_set(&command);
 
     } else if (command_type == e_MON_CMD_ADVANCE_INSTRUCTIONS) {
         monitor_binary_process_advance_instructions(&command);
@@ -1927,6 +2387,8 @@ static void monitor_binary_process_command(unsigned char * pbuffer)
         monitor_binary_process_execute_until_return(&command);
     } else if (command_type == e_MON_CMD_KEYMATRIX_SET) {
         monitor_binary_process_keymatrix_set(&command);
+    } else if (command_type == e_MON_CMD_RUN_FOR) {
+        monitor_binary_process_run_for(&command);
 
     } else if (command_type == e_MON_CMD_PALETTE_GET) {
         monitor_binary_process_palette_get(&command);
@@ -1949,6 +2411,8 @@ static void monitor_binary_process_command(unsigned char * pbuffer)
         monitor_binary_process_vice_info(&command);
     } else if (command_type == e_MON_CMD_CPUHISTORY_GET) {
         monitor_binary_process_cpuhistory(&command);
+    } else if (command_type == e_MON_CMD_LAST_ERROR_GET) {
+        monitor_binary_process_last_error_get(&command);
 
     } else if (command_type == e_MON_CMD_EXIT) {
         monitor_binary_process_exit(&command);
@@ -1958,6 +2422,14 @@ static void monitor_binary_process_command(unsigned char * pbuffer)
         monitor_binary_process_reset(&command);
     } else if (command_type == e_MON_CMD_AUTOSTART) {
         monitor_binary_process_autostart(&command);
+
+    } else if (command_type == e_MON_CMD_ATTACH) {
+        monitor_binary_process_attach(&command);
+    } else if (command_type == e_MON_CMD_DETACH) {
+        monitor_binary_process_detach(&command);
+
+    } else if (command_type == e_MON_CMD_MONITOR_COMMAND) {
+        monitor_binary_process_monitor_command(&command);
 
     } else {
         monitor_binary_error(e_MON_ERR_CMD_INVALID_TYPE, command.request_id);
@@ -2199,6 +2671,8 @@ int monitor_binary_resources_init(void)
 /*! \brief uninitialize the network monitor resources */
 void monitor_binary_resources_shutdown(void)
 {
+    lib_free(last_error_text);
+    last_error_text = NULL;
     monitor_binary_deactivate();
     monitor_binary_quit();
 
@@ -2243,6 +2717,14 @@ vice_network_socket_t *monitor_binary_get_connected_socket(void) {
 }
 
 #else
+
+void monitor_binary_vsync_hook(void)
+{
+}
+
+void monitor_binary_reset_hook(void)
+{
+}
 
 int monitor_binary_resources_init(void)
 {

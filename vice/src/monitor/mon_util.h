@@ -44,4 +44,9 @@ void mon_log_file_close(void);
 
 int mon_buffer_flush(void);
 
+#ifdef HAVE_NETWORK
+void mon_capture_start(void);
+char *mon_capture_stop(size_t *length);
+#endif
+
 #endif

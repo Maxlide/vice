@@ -36,6 +36,17 @@ void mon_file_save(const char *filename, int device, MON_ADDR start_addr,
 
 void mon_file_verify(const char *filename, int device, MON_ADDR start_addr, bool is_bverify);
 
+/* result of attaching/detaching an image */
+typedef enum mon_attach_result_e {
+    e_MON_ATTACH_OK = 0,
+    e_MON_ATTACH_FAILED,            /* image could not be attached */
+    e_MON_ATTACH_UNIMPLEMENTED,     /* machine doesn't have this device */
+    e_MON_ATTACH_UNSUPPORTED,       /* machine doesn't support cartridges */
+    e_MON_ATTACH_UNKNOWN_DEVICE
+} mon_attach_result_t;
+
+mon_attach_result_t mon_attach_image(const char *filename, int device, int drive);
+mon_attach_result_t mon_detach_image(int device, int drive);
 void mon_attach(const char *filename, int unit);
 void mon_detach(int unit);
 
