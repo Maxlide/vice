@@ -21,6 +21,7 @@ signed, so Windows may show a warning when you start them for the first time.
 | **Operation by AI** | not available | MCP server that lets Claude, for example, operate VICE |
 | **Binary monitor** | command set of 3.11 | eight additional commands and several bug fixes |
 | **Building on Windows** | manual steps | one script: `build-vice.ps1` |
+| **Building on Linux and WSL** | manual steps | one script: `build-vice.sh` |
 
 The emulation of the machines themselves is unchanged. The new graphics features are only available
 in the GTK3 version on Windows. On Linux and macOS, and in the SDL version, the video output is the
@@ -85,6 +86,21 @@ cd vice
 ```
 
 The result is in `build-ucrt64\vice\GTK3VICE-3.11-win64\bin`.
+
+## Building on Linux or WSL
+
+`build-vice.sh` builds the GTK3 version. It was tested with Ubuntu 24.04 in WSL2 on Windows 11 and
+names the packages that are still missing:
+
+```bash
+git clone -b work/3.11 https://github.com/Maxlide/vice.git
+cd vice
+bash build-vice.sh --start
+```
+
+In WSL, the script can also be run directly in a repository on a Windows drive. It builds in the
+folder `~/vice-build`, the programs are in `~/vice-build/install/bin`. Run it with `--help` to see
+all options.
 
 ## The original
 
