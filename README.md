@@ -1,74 +1,72 @@
-# VICE 3.11 – erweiterter Fork
+# VICE 3.11 – Extended Fork
 
-Inoffizieller Fork des Commodore-Emulators [VICE](https://vice-emu.sourceforge.io/), basierend auf
-dem **Release 3.11**. Er ergänzt vor allem einen CRT-Shader für Windows und die Fernsteuerung durch
-KI-Assistenten und andere Werkzeuge.
+Unofficial fork of the Commodore emulator [VICE](https://vice-emu.sourceforge.io/), based on
+**release 3.11**. Its main additions are a CRT shader for Windows and remote control by AI
+assistants and other tools.
 
-> Die Änderungen liegen im Branch [`work/3.11`](https://github.com/Maxlide/vice/tree/work/3.11).
-> Der Code im Branch `main` entspricht dem Original.
+> The changes are in the branch [`work/3.11`](https://github.com/Maxlide/vice/tree/work/3.11).
+> The code in the branch `main` is identical to the original.
 
-## Unterschiede zum Original
+## Differences from the original
 
-| Bereich | Original VICE 3.11 | Dieser Fork |
+| Area | Original VICE 3.11 | This fork |
 |---|---|---|
-| **CRT-Shader** (Windows, GTK3) | nicht vorhanden | Scanlines, Phosphorstreifen und Wölbung, von der GPU berechnet |
-| **Bild drehen** (Windows, GTK3) | Option ausgegraut | 90° im Uhrzeigersinn |
-| **Bildausgabe** (Windows, GTK3) | DirectX 11, älteres Blit-Modell | DirectX 11 mit Flip-Modell, Voraussetzung für variable Bildraten (VRR) |
-| **Bedienung durch KI** | nicht vorhanden | MCP-Server, mit dem z. B. Claude VICE bedient |
-| **Binärmonitor** | Befehlssatz von 3.11 | acht zusätzliche Befehle und mehrere Fehlerkorrekturen |
-| **Bauen unter Windows** | Schritte von Hand | ein Skript: `build-vice.ps1` |
+| **CRT shader** (Windows, GTK3) | not available | scanlines, phosphor stripes and curvature, rendered by the GPU |
+| **Rotate the picture** (Windows, GTK3) | option greyed out | 90° clockwise |
+| **Video output** (Windows, GTK3) | DirectX 11, older blit model | DirectX 11 with the flip model, a prerequisite for variable refresh rates (VRR) |
+| **Operation by AI** | not available | MCP server that lets Claude, for example, operate VICE |
+| **Binary monitor** | command set of 3.11 | eight additional commands and several bug fixes |
+| **Building on Windows** | manual steps | one script: `build-vice.ps1` |
 
-Die Emulation der Rechner selbst ist unverändert. Die neuen Grafikfunktionen gibt es nur in der
-GTK3-Version unter Windows, unter Linux und macOS sowie in der SDL-Version bleibt die Bildausgabe
-wie im Original.
+The emulation of the machines themselves is unchanged. The new graphics features are only available
+in the GTK3 version on Windows. On Linux and macOS, and in the SDL version, the video output is the
+same as in the original.
 
-[Alle Änderungen am Quelltext ansehen](https://github.com/Maxlide/vice/compare/1795d399fb...work/3.11)
+[View all source code changes](https://github.com/Maxlide/vice/compare/1795d399fb...work/3.11)
 
-## Die Neuerungen nutzen
+## Using the new features
 
-### CRT-Shader und Bilddrehung
+### CRT shader and rotation
 
-In den Anzeige-Einstellungen als „GL render filter“ den Eintrag **CRT shader** wählen, oder beim
-Start angeben:
+Select **CRT shader** under "GL render filter" in the display settings, or pass it on startup:
 
 ```powershell
 x64sc.exe -VICIIglfilter 3
 ```
 
-Der Shader ist ab Werk ausgeschaltet und wirkt am besten in großen Fenstern. Das Bild dreht
-**Rotate 90°** in denselben Einstellungen oder `-VICIIrotate`. Bei anderen Videochips steht `VDC`,
-`VIC`, `TED` oder `Crtc` an der Stelle von `VICII`.
+The shader is off by default and looks best in large windows. To rotate the picture, use
+**Rotate 90°** in the same settings or `-VICIIrotate`. For other video chips, replace `VICII` with
+`VDC`, `VIC`, `TED` or `Crtc`.
 
-Bekannte Einschränkung: Bei gedrehtem oder gespiegeltem Bild stimmt die Position des Lichtgriffels
-nicht.
+Known limitation: the light pen position is wrong when the picture is rotated or flipped.
 
-### VICE durch KI bedienen lassen
+### Letting an AI operate VICE
 
-Der MCP-Server startet Programme, tippt, liest den Bildschirm und hilft beim Debuggen. Einrichtung
-und Werkzeuge beschreibt [vice-mcp/README.md](https://github.com/Maxlide/vice/blob/work/3.11/vice-mcp/README.md).
+The MCP server starts programs, types, reads the screen and helps with debugging. Setup and tools
+are described in [vice-mcp/README.md](https://github.com/Maxlide/vice/blob/work/3.11/vice-mcp/README.md).
 
-### Neue Befehle im Binärmonitor
+### New binary monitor commands
 
-| Befehl | Funktion |
+| Command | Function |
 |---|---|
-| `0x53` | alle Einstellungen auflisten |
-| `0x54`, `0x55` | Warp-Modus abfragen und setzen |
-| `0x75` | eine feste Zahl Zyklen oder Bilder laufen lassen |
-| `0x87` | Beschreibung des letzten Fehlers abrufen |
-| `0xd1`, `0xd2` | Disketten-, Band- und Modul-Images einlegen und entfernen |
-| `0xe1` | Textmonitor-Befehl ausführen und die Ausgabe erhalten |
+| `0x53` | list all settings |
+| `0x54`, `0x55` | get and set warp mode |
+| `0x75` | run for a fixed number of cycles or frames |
+| `0x87` | get a description of the last error |
+| `0xd1`, `0xd2` | attach and detach disk, tape and cartridge images |
+| `0xe1` | execute a text monitor command and return its output |
 
-Die Nummern sind vorläufig und können sich noch ändern. Details stehen im Handbuch
-([vice.texi](https://github.com/Maxlide/vice/blob/work/3.11/vice/doc/vice.texi)).
+The command numbers are preliminary and may still change. See the manual
+([vice.texi](https://github.com/Maxlide/vice/blob/work/3.11/vice/doc/vice.texi)) for details.
 
-Behoben sind außerdem ein möglicher Pufferüberlauf bei übergroßen Befehlen, Fehler bei der
-CPU-History, der fehlende Programmzähler im JAM-Ereignis und das Setzen leerer Texteinstellungen.
+Also fixed: a possible buffer overflow with oversized commands, bugs in the CPU history, the missing
+program counter in the JAM event, and setting string resources to an empty string.
 
-## Bauen unter Windows
+## Building on Windows
 
-Fertige Programmpakete bietet dieser Fork nicht an. Zum Bauen wird
-[MSYS2](https://www.msys2.org/) mit den UCRT64-Paketen aus
-[build-main-on-push.yml](https://github.com/Maxlide/vice/blob/work/3.11/.github/workflows/build-main-on-push.yml) benötigt:
+This fork does not provide prebuilt packages. To build it you need [MSYS2](https://www.msys2.org/)
+with the UCRT64 packages listed in
+[build-main-on-push.yml](https://github.com/Maxlide/vice/blob/work/3.11/.github/workflows/build-main-on-push.yml):
 
 ```powershell
 git clone -b work/3.11 https://github.com/Maxlide/vice.git
@@ -82,12 +80,12 @@ cd vice
 .\build-vice.ps1 -Msys C:\msys64 -Start
 ```
 
-Das Ergebnis liegt in `build-ucrt64\vice\GTK3VICE-3.11-win64\bin`.
+The result is in `build-ucrt64\vice\GTK3VICE-3.11-win64\bin`.
 
-## Das Original
+## The original
 
-- [Webseite, Dokumentation und offizielle Downloads](https://vice-emu.sourceforge.io/)
-- [Offizieller Git-Spiegel](https://github.com/VICE-Team/svn-mirror)
+- [Website, documentation and official downloads](https://vice-emu.sourceforge.io/)
+- [Official Git mirror](https://github.com/VICE-Team/svn-mirror)
 
-Fehler, die nur in diesem Fork auftreten, bitte nicht dem VICE-Team melden. VICE und dieser Fork
-stehen unter der [GPL, Version 2 oder später](vice/COPYING).
+Please do not report bugs that only occur in this fork to the VICE team. VICE and this fork are
+licensed under the [GPL, version 2 or later](vice/COPYING).
