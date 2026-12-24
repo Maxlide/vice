@@ -7,6 +7,7 @@ unless resume() was used.
 
 import atexit
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -16,8 +17,12 @@ import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+WORK = HERE / "work"
 DEFAULT_BIN = HERE.parent / "build-ucrt64/vice/GTK3VICE-3.11-win64/bin"
 MACHINES = ("x64sc", "x128", "xvic", "xpet", "xplus4", "xcbm2", "xcbm5x0", "x64dtv", "xscpu64")
+# Where the video chip tells with bit 5 that it shows a bitmap, as (bank, address)
+BITMAP_FLAG = {"x64sc": ("io", 0xD011), "x128": ("io", 0xD011), "x64dtv": ("io", 0xD011), "xscpu64": ("io", 0xD011),
+               "xcbm5x0": ("io", 0xD811), "xplus4": ("", 0xFF06)}
 EVENT_ID = 0xFFFFFFFF
 FILE_ENCODING = "mbcs" if sys.platform == "win32" else "utf-8"  # VICE opens files with fopen()
 
@@ -104,15 +109,14 @@ class Vice:
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
-        work = HERE / "work"
-        work.mkdir(exist_ok=True)
+        WORK.mkdir(exist_ok=True)
         # own configuration file: the settings of the user stay untouched
-        args = [str(program), "-config", str(work / f"{machine}.ini"), "-default", "-jamaction", "0",
+        args = [str(program), "-config", str(WORK / f"{machine}.ini"), "-default", "-jamaction", "0",
                 "-binarymonitor", "-binarymonitoraddress", f"ip4://127.0.0.1:{port}"]
         if not sound:
             args += ["-sounddev", "dummy"]
-        with open(work / f"{machine}.log", "wb") as log:
-            self.process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=work)
+        with open(WORK / f"{machine}.log", "wb") as log:
+            self.process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=WORK)
         self._job = _kill_with_us(self.process)
         try:
             self.connect(port, 30)
@@ -131,7 +135,7 @@ class Vice:
                 break
             except OSError:
                 if self.process and self.process.poll() is not None:
-                    raise ViceError(f"VICE ended while starting, see {HERE / 'work'}") from None
+                    raise ViceError(f"VICE ended while starting, see {WORK}") from None
                 if time.monotonic() > end:
                     raise ViceError(f"No VICE binary monitor on port {port}") from None
                 time.sleep(0.1)
@@ -340,6 +344,19 @@ class Vice:
         answer = self.command(MONITOR_COMMAND, struct.pack("<H", len(data)) + data)
         return bool(answer[0]), answer[5:].decode("latin-1").rstrip()
 
+    def screen_text(self):
+        """The text screen without blank lines, or a note if a bitmap is shown instead."""
+        header, *lines = self.monitor("sc")[1].split("\n")
+        # the 80 column screen of the C128 has its own chip
+        if self.machine in BITMAP_FLAG and "Displaying 40x" in header:
+            bank, address = BITMAP_FLAG[self.machine]
+            if self.read(address, 1, bank)[0] & 0x20:
+                return "The machine shows graphics, use screenshot to see them."
+        lines = [line.rstrip() for line in lines if re.sub(r"^\*C:[0-9a-f]{4}", "", line).strip()]
+        if not lines:
+            return f"{header}\n(only blank lines)"
+        return "\n".join([header.rstrip(":") + ", without blank lines:", *lines])
+
     def _bank(self, name):
         if not name:
             return 0
@@ -415,10 +432,17 @@ class Vice:
             text = condition.encode("latin-1", "replace")[:255]
             try:
                 self.command(CONDITION_SET, struct.pack("<IB", number, len(text)) + text)
-            except ViceError:
+            except ViceError as error:
                 self.delete_checkpoint(number)
-                raise
+                raise ViceError(f"{error}\nThe condition must look like A == $05, with == to compare.") from None
         return number
+
+    def describe_checkpoint(self, number):
+        body = self.command(CHECKPOINT_INFO, struct.pack("<I", number))
+        start, end = struct.unpack_from("<HH", body, 5)
+        kinds = [name for bit, name in ((4, "exec"), (1, "load"), (2, "store")) if body[11] & bit]
+        device = f" of drive {body[22] + 7}" if body[22] else ""
+        return f"{'/'.join(kinds)} ${start:04x}" + (f"-${end:04x}" if end != start else "") + device
 
     def delete_checkpoint(self, number):
         self.command(CHECKPOINT_DELETE, struct.pack("<I", number))
@@ -479,10 +503,24 @@ class Vice:
                 self.command(WARP_SET, before)
 
     def save_snapshot(self, path):
+        path = WORK / Path(path).expanduser()
         self.command(DUMP, b"\0\0" + self._short(self._filename(path, False)), 30)
+        return path
 
     def load_snapshot(self, path):
-        self.command(UNDUMP, self._short(self._filename(path)), 30)
+        path = WORK / Path(path).expanduser()
+        name = self._short(self._filename(path))
+        try:
+            self.command(UNDUMP, name, 30)
+        except ViceError as error:
+            # VICE does not tell the reason, but the file begins with the name of its machine
+            with open(path, "rb") as file:
+                head = file.read(37)
+            if not head.startswith(b"VICE Snapshot File\x1a"):
+                raise ViceError(f"{path} is not a VICE snapshot") from None
+            made_on = head[21:37].rstrip(b"\0").decode("latin-1")
+            raise ViceError(f"VICE cannot load {path} ({error}). It was saved on the machine {made_on}, now running: "
+                            f"{self.machine}. A snapshot needs the same machine and VICE version.") from None
 
     def setting_types(self):
         data = self.command(RESOURCE_LIST)

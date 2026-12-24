@@ -16,7 +16,8 @@ Direction = Literal["up", "down", "left", "right", "fire"]
 mcp = MCPServer("vice", instructions="""\
 Operates VICE, an emulator of Commodore computers (C64, C128, VIC-20, PET, Plus/4, ...).
 Begin with vice_start. The emulated machine is PAUSED between two calls: use run to let
-time pass, for example after autostart, reset or joystick. 50 frames are one second (PAL).
+time pass, for example to wait for a program. type_text, joystick, autostart and reset let
+the machine run for a while themselves. 50 frames are one second (PAL).
 Use screen_text to read text screens, and screenshot for graphics.
 Addresses are strings in hexadecimal such as "0400" or "$0400".""")
 
@@ -46,9 +47,13 @@ def tool(function):
 
 def number(text, what="address"):
     try:
-        return int(text.strip().lower().removeprefix("$").removeprefix("0x"), 16)
+        value = int(text.strip().lower().removeprefix("$").removeprefix("0x"), 16)
     except ValueError:
         raise ViceError(f"{text!r} is not a hexadecimal {what}") from None
+    if what == "address" and value > 0xFFFF:
+        hint = f" Decimal {text.strip()} is ${int(text):04x}." if text.strip().isdecimal() and int(text) <= 0xFFFF else ""
+        raise ViceError(f"The address {text!r} is beyond $ffff, addresses are hexadecimal.{hint}")
+    return value
 
 
 @tool
@@ -58,7 +63,7 @@ def vice_start(machine: Machine = "x64sc", sound: bool = False) -> str:
     CBM-II models, x64dtv the C64DTV, xscpu64 a C64 with SuperCPU."""
     vice.start(machine, sound)
     vice.boot()
-    return f"{machine} is running and paused.\n{vice.monitor('sc')[1]}"
+    return f"{machine} is running and paused.\n{vice.screen_text()}"
 
 
 @tool
@@ -96,7 +101,8 @@ def run(frames: int = 50, cycles: int = 0, warp: bool = True) -> str:
 @tool
 def resume() -> str:
     """Let the machine run on without an end, so that the user can use it. It keeps running
-    after other calls too, until run, step or pause."""
+    while other tools only look or change something. run, step, pause, type_text, joystick,
+    autostart and reset leave it paused again."""
     vice.resume()
     return "Running."
 
@@ -117,9 +123,11 @@ def reset(hard: bool = False) -> str:
 @tool
 def type_text(text: str) -> str:
     """Type on the keyboard. A line feed is the RETURN key. Lower case letters are the
-    unshifted keys, so BASIC has to be written in lower case."""
+    unshifted keys, so BASIC has to be written in lower case.
+    The machine runs until it has read the text and a little longer (about 3 frames per
+    character), then it is paused. Returns the text screen, so screen_text is not needed after it."""
     result = vice.type_text(text)
-    return f"{result}\n{vice.monitor('sc')[1]}"
+    return f"{result}\n{vice.screen_text()}"
 
 
 @tool
@@ -139,14 +147,18 @@ def joystick(directions: list[Direction], port: Literal[1, 2] = 2, frames: int =
 
 @tool
 def screenshot(vdc: bool = False) -> Image:
-    """Picture of the current screen. vdc: the 80 column screen of the C128."""
+    """Picture of the current screen. vdc: the 80 column screen of the C128. After a stop in the
+    middle of a frame, for example at a checkpoint or after step, only the upper part is new and
+    the rest still shows the previous frame. run with frames=1 completes it."""
     return Image(data=vice.screenshot(vdc), format="png")
 
 
 @tool
 def screen_text() -> str:
-    """Content of the text screen. Useless while graphics are shown, use screenshot then."""
-    return vice.monitor("sc")[1]
+    """Content of the text screen without blank lines, with the address of each line where there is
+    room for it. Colours and reversed blanks are not visible in it, and while graphics are shown
+    there is only a note: use screenshot then."""
+    return vice.screen_text()
 
 
 @tool
@@ -154,7 +166,7 @@ def autostart(path: str, run_program: bool = True, file_index: int = 0, frames: 
     """Load a program or a disk, tape or cartridge image, start it, and run for a number of frames.
     This resets the machine. file_index selects a file of a disk image, 0 is the first."""
     vice.autostart(path, run_program, file_index)
-    return f"{vice.run(frames)}\n{vice.monitor('sc')[1]}"
+    return f"{vice.run(frames)}\n{vice.screen_text()}"
 
 
 @tool
@@ -235,7 +247,8 @@ def disassemble(start: str, end: str) -> str:
 def add_checkpoint(start: str, end: str = "", on_exec: bool = True, on_load: bool = False, on_store: bool = False,
                    condition: str = "", device: int = 0) -> str:
     """Stop the machine when an address (range) is executed, read or written. Use run afterwards.
-    Optional condition in the syntax of the VICE monitor, such as "A == $05"."""
+    Optional condition in the syntax of the VICE monitor, such as "A == $05".
+    Returns the number of the checkpoint. Numbers of deleted checkpoints are used again."""
     first = number(start)
     index = vice.add_checkpoint(first, number(end) if end else first, on_exec, on_load, on_store, condition, device)
     return f"Checkpoint {index}."
@@ -243,9 +256,11 @@ def add_checkpoint(start: str, end: str = "", on_exec: bool = True, on_load: boo
 
 @tool
 def delete_checkpoint(checkpoint: int) -> str:
-    """Delete a checkpoint."""
+    """Delete a checkpoint by the number that add_checkpoint returned or list_checkpoints shows, and
+    tell which one it was. The number may be given to the next new checkpoint."""
+    description = vice.describe_checkpoint(checkpoint)
     vice.delete_checkpoint(checkpoint)
-    return "Deleted."
+    return f"Deleted checkpoint {checkpoint}: {description}."
 
 
 @tool
@@ -256,14 +271,15 @@ def list_checkpoints() -> str:
 
 @tool
 def save_snapshot(path: str) -> str:
-    """Save the state of the whole machine to a file, an existing file is overwritten."""
-    vice.save_snapshot(path)
-    return "Saved."
+    """Save the state of the whole machine to a file, an existing file is overwritten.
+    A relative path is based on the folder work of this server."""
+    return f"Saved to {vice.save_snapshot(path)}."
 
 
 @tool
 def load_snapshot(path: str) -> str:
-    """Restore the state of the machine from a file made by save_snapshot on the same machine type."""
+    """Restore the state of the machine from a file made by save_snapshot on the same machine type.
+    A relative path is based on the folder work of this server."""
     vice.load_snapshot(path)
     return "Restored."
 

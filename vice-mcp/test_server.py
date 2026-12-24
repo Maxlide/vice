@@ -74,6 +74,7 @@ class C64(unittest.IsolatedAsyncioTestCase):
             await s.ok("read_memory", start="0300", length=2, device=8)
             for name, arguments, text in (
                     ("read_memory", {"start": "xyz"}, "hexadecimal"), ("read_memory", {"start": "ffff", "length": 2}, "range"),
+                    ("read_memory", {"start": "49152"}, "is $c000"), ("disassemble", {"start": "0", "end": "12345"}, "is $3039"),
                     ("read_memory", {"start": "0", "bank": "nix"}, "possible: "), ("write_memory", {"start": "0", "data": "1"}, "hex"),
                     ("set_register", {"name": "A", "value": "100"}, "8 bits"), ("run", {"frames": 0}, "between"),
                     ("run", {"frames": 40000}, "between"), ("type_text", {"text": "ä"}, "keyboard"),
@@ -97,13 +98,16 @@ class C64(unittest.IsolatedAsyncioTestCase):
             await s.ok("resume")
             await asyncio.sleep(0.5)
             self.assertIn("checkpoint 1 was hit", await s.ok("status"))
-            await s.ok("delete_checkpoint", checkpoint=1)
+            self.assertEqual("Deleted checkpoint 1: exec $ea31.", await s.ok("delete_checkpoint", checkpoint=1))
             self.assertIn("exist", await s.fails("delete_checkpoint", checkpoint=1))
-            await s.fails("add_checkpoint", start="c000", condition="A ==")
+            self.assertIn("A == $05", await s.fails("add_checkpoint", start="c000", condition="A = 5"))
             self.assertIn("No breakpoints", await s.ok("list_checkpoints"))
             await s.ok("add_checkpoint", start="d020", on_exec=False, on_store=True, condition="A == $05")
             self.assertIn("Stopped early", await s.ok("type_text", text="poke 53280,5\n") + await s.ok("run"))
             await s.ok("monitor_command", command="del")
+            await s.ok("add_checkpoint", start="1000", end="10ff", on_load=True, on_store=True, on_exec=False, device=8)
+            number = int((await s.ok("list_checkpoints")).split(":")[1].split()[0])
+            self.assertIn("load/store $1000-$10ff of drive 8", await s.ok("delete_checkpoint", checkpoint=number))
             # keeps running across other calls after resume
             await s.ok("resume")
             first = await s.ok("read_memory", start="a0", length=3)
@@ -150,6 +154,29 @@ class C64(unittest.IsolatedAsyncioTestCase):
                 await s.ok("load_snapshot", path=state)
                 self.assertEqual(old, await s.ok("registers"))
                 self.assertIn("HALLOMCP", (await s.ok("screen_text")).upper())
+                # relative paths belong to the folder work
+                relative = vice_client.WORK / "test-relative.vsf"
+                try:
+                    self.assertIn(str(relative), await s.ok("save_snapshot", path=relative.name))
+                    self.assertTrue(relative.is_file())
+                    await s.ok("load_snapshot", path=relative.name)
+                finally:
+                    relative.unlink(missing_ok=True)
+                self.assertIn("not a VICE snapshot", await s.fails("load_snapshot", path=str(program)))
+                await s.ok("vice_stop")
+                await s.ok("vice_start", machine="xvic")
+                self.assertRegex(await s.fails("load_snapshot", path=state), "C64SC.*xvic")
+
+    async def test_screen_text(self):
+        async with Session() as s:
+            lines = (await s.ok("vice_start")).split("\n")
+            self.assertEqual(len(lines), 5, lines)  # two of the server, three of BASIC
+            self.assertIn("only blank lines", await s.ok("type_text", text='poke 204,1:print chr$(147):wait 1,0\n'))
+        for machine, command in (("x64sc", "poke 53265,59"), ("x128", "graphic 1,1"), ("xplus4", "graphic 1,1")):
+            async with Session() as s:
+                await s.ok("vice_start", machine=machine)
+                self.assertIn("use screenshot", await s.ok("type_text", text=command + "\n"), machine)
+                self.assertIn("use screenshot", await s.ok("screen_text"), machine)
 
     async def test_screenshot_joystick_settings(self):
         async with Session() as s:

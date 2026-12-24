@@ -32,7 +32,9 @@ die Umgebungsvariable `VICE_BIN` an.
 - `vice_start` öffnet VICE in einem eigenen Fenster, mit eigener Konfiguration in `work\`.
   Deine VICE-Einstellungen bleiben unberührt.
 - Zwischen zwei Aufrufen ist die Maschine angehalten. `run` lässt sie eine feste Zahl Bilder oder
-  Zyklen laufen, `resume` ohne Ende, etwa damit du selbst spielen kannst.
+  Zyklen laufen, `resume` ohne Ende, etwa damit du selbst spielen kannst. Auch `type_text`,
+  `joystick`, `autostart` und `reset` lassen sie eine Weile laufen und halten sie danach an.
+- Relative Pfade bei `save_snapshot` und `load_snapshot` beziehen sich auf `work\`.
 - `vice_connect` verbindet sich mit einem VICE, das du selbst mit `-binarymonitor` gestartet hast.
 - Endet der Server, endet auch das von ihm gestartete VICE. Nicht Gespeichertes geht verloren.
 
