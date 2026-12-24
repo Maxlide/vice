@@ -246,7 +246,7 @@ static cmdline_option_t cmdline_options_chip_gloptions[] =
       "<aspect ratio>", "Set custom aspect ratio (0.5 - 2.0)" },
     { NULL, SET_RESOURCE, CMDLINE_ATTRIB_NEED_ARGS,
       NULL, NULL, NULL, (resource_value_t)VIDEO_GLFILTER_BICUBIC,
-      "<mode>", "Set OpenGL filtering mode (0 = nearest, 1 = linear, 2 = bicubic)" },
+      "<mode>", "Set OpenGL filtering mode (0 = nearest, 1 = linear, 2 = bicubic, 3 = CRT shader (Windows GTK3 only))" },
     { NULL, SET_RESOURCE, CMDLINE_ATTRIB_NONE,
       NULL, NULL, NULL, (resource_value_t)1,
       NULL, "Enable X flip" },

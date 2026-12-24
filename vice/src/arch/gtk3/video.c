@@ -90,7 +90,8 @@ int ui_set_aspect_ratio(double aspect, void *canvas)
 }
 
 /** \brief Set the display filter for scaling.
- *  \param       val     new filter (0: nearest, 1: bilinear, 2: bicubic)
+ *  \param       val     new filter (0: nearest, 1: bilinear, 2: bicubic,
+ *                       3: CRT shader, DirectX only)
  *  \param[in]   canvas  canvas this applies to
  *  \return  0
  */
@@ -100,9 +101,15 @@ int ui_set_glfilter(int val, void *canvas)
     if (val < 0) {
         val = 0;
     }
-    if (val > 2) {
-        val = 2;
+#ifdef WINDOWS_COMPILE
+    if (val > VIDEO_GLFILTER_CRT) {
+        val = VIDEO_GLFILTER_CRT;
     }
+#else
+    if (val > VIDEO_GLFILTER_BICUBIC) {
+        val = VIDEO_GLFILTER_BICUBIC;
+    }
+#endif
     cv->videoconfig->glfilter = val;
     return 0;
 }

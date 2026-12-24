@@ -42,6 +42,7 @@
 #define VIDEO_GLFILTER_NEAREST      0
 #define VIDEO_GLFILTER_BILINEAR     1
 #define VIDEO_GLFILTER_BICUBIC      2
+#define VIDEO_GLFILTER_CRT          3   /* only the DirectX renderer (GTK3 on Windows) */
 
 /* These constants are used to configure the video output.  */
 

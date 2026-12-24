@@ -87,6 +87,43 @@ typedef struct vice_directx_renderer_context_s {
     IDXGISurface *dxgi_surface;
     ID2D1Bitmap1 *dxgi_bitmap;
 
+    /** \brief flags the swap chain was created with */
+    UINT swap_chain_flags;
+
+    /** \brief signalled when the display is ready for another frame, may be NULL */
+    HANDLE frame_latency_event;
+
+    /** \brief we waited for frame_latency_event, but didn't present a frame yet */
+    bool frame_latency_passed;
+
+    /** \brief the last DirectX call that failed, used to log each failure only once */
+    const char *last_failure;
+
+    /** \brief result of the last DirectX call that failed */
+    HRESULT last_failure_result;
+
+    /* CRT shader, only created when used */
+    ID3D11VertexShader *crt_vertex_shader;
+    ID3D11PixelShader *crt_pixel_shader;
+    ID3D11Buffer *crt_constants;
+    ID3D11SamplerState *crt_sampler;
+    ID3D11RenderTargetView *backbuffer_view;
+
+    /** \brief the complete, unscaled image as input for the CRT shader */
+    ID3D11ShaderResourceView *crt_image_view;
+
+    /** \brief the same image as a target for Direct2D */
+    ID2D1Bitmap1 *crt_image_bitmap;
+
+    /** \brief size of the CRT shader input image in pixels */
+    unsigned int crt_image_width;
+
+    /** \brief size of the CRT shader input image in pixels */
+    unsigned int crt_image_height;
+
+    /** \brief the CRT shader doesn't work on this system */
+    bool crt_unavailable;
+
     /** \brief Direct2D bitmap used to get emu bitmap into the GPU */
     ID2D1Bitmap *render_bitmap;
 
@@ -147,6 +184,8 @@ typedef struct vice_directx_renderer_context_s {
 } vice_directx_renderer_context_t;
 
 void vice_directx_impl_log_windows_error(const char *prefix);
+
+void vice_directx_impl_log_hresult(const char *prefix, HRESULT result);
 
 void vice_directx_destroy_context_impl(vice_directx_renderer_context_t *context);
 

@@ -31,6 +31,9 @@
 
 #ifdef WINDOWS_COMPILE
 
+#include <d3dcompiler.h>
+#include <dxgi1_5.h>
+
 #include <assert.h>
 #include <math.h>
 #include <pthread.h>
@@ -46,12 +49,120 @@ extern "C"
 #include "videoarch.h"
 }
 
+#include "directx_crt_shader.h"
+
 #define CANVAS_LOCK() pthread_mutex_lock(context->canvas_lock_ptr)
 #define CANVAS_UNLOCK() pthread_mutex_unlock(context->canvas_lock_ptr)
 #define RENDER_LOCK() pthread_mutex_lock(&context->render_lock)
 #define RENDER_UNLOCK() pthread_mutex_unlock(&context->render_lock)
 
 #define DX_RELEASE(x) if (x) { (x)->Release(); (x) = NULL; }
+
+/** \brief How long to wait for the display to accept another frame, in ms */
+#define FRAME_LATENCY_TIMEOUT 100
+
+/** \brief Log a failed DirectX call, but not over and over again each frame */
+static void log_failure(vice_directx_renderer_context_t *context, const char *what, HRESULT result)
+{
+    if (context->last_failure == what && context->last_failure_result == result) {
+        return;
+    }
+    context->last_failure = what;
+    context->last_failure_result = result;
+    vice_directx_impl_log_hresult(what, result);
+}
+
+/** \brief Log a failed DirectX call and start over with the next frame */
+static void build_failed(vice_directx_renderer_context_t *context, const char *what, HRESULT result)
+{
+    log_failure(context, what, result);
+    vice_directx_destroy_context_impl(context);
+}
+
+/** \brief Create the swap chain, using the best presentation model available */
+static HRESULT create_swap_chain(vice_directx_renderer_context_t *context)
+{
+    static const struct {
+        DXGI_SWAP_EFFECT effect;
+        UINT flags;
+    } models[] = {
+        /* Windows 10, needed for variable refresh rates */
+        { DXGI_SWAP_EFFECT_FLIP_DISCARD,
+          DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING },
+        { DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT },
+        /* Windows 8.1 */
+        { DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT },
+        /* everything else */
+        { DXGI_SWAP_EFFECT_DISCARD, 0 }
+    };
+    HRESULT result = E_FAIL;
+    BOOL allow_tearing = FALSE;
+    IDXGIFactory5 *factory5;
+
+    if (SUCCEEDED(context->dxgi_factory->QueryInterface(__uuidof(IDXGIFactory5), (void **)&factory5))) {
+        if (FAILED(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allow_tearing, sizeof(allow_tearing)))) {
+            allow_tearing = FALSE;
+        }
+        factory5->Release();
+    }
+
+    for (size_t i = 0; i < ARRAYSIZE(models); i++) {
+        DXGI_SWAP_CHAIN_DESC1 desc = { 0 };
+
+        if ((models[i].flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) && !allow_tearing) {
+            continue;
+        }
+
+        desc.Width              = 0;                            /* use automatic sizing */
+        desc.Height             = 0;
+        desc.Format             = DXGI_FORMAT_B8G8R8A8_UNORM;   /* this is the most common swapchain format */
+        desc.Stereo             = false;
+        desc.SampleDesc.Count   = 1;                            /* don't use multi-sampling */
+        desc.SampleDesc.Quality = 0;
+        desc.BufferUsage        = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.BufferCount        = 2;                            /* use double buffering to enable flip */
+        desc.Scaling            = DXGI_SCALING_STRETCH;
+        desc.SwapEffect         = models[i].effect;
+        desc.Flags              = models[i].flags;
+
+        result =
+            context->dxgi_factory->CreateSwapChainForHwnd(
+                context->d3d_device,
+                context->window,
+                &desc,
+                NULL,                       /* Windowed swap chain */
+                NULL,                       /* Don't restrict output device */
+                &context->d3d_swap_chain
+                );
+        if (SUCCEEDED(result)) {
+            context->swap_chain_flags = desc.Flags;
+            log_verbose(LOG_DEFAULT, "DirectX: %s presentation, tearing %s.",
+                        desc.SwapEffect == DXGI_SWAP_EFFECT_DISCARD ? "blit" : "flip",
+                        (desc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) ? "allowed" : "not available");
+            break;
+        }
+    }
+    if (FAILED(result)) {
+        return result;
+    }
+
+    /* Ensure that DXGI doesn't queue more than one frame at a time. */
+    if (context->swap_chain_flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) {
+        IDXGISwapChain2 *swap_chain2;
+
+        result = context->d3d_swap_chain->QueryInterface(__uuidof(IDXGISwapChain2), (void **)&swap_chain2);
+        if (FAILED(result)) {
+            return result;
+        }
+        swap_chain2->SetMaximumFrameLatency(1);
+        context->frame_latency_event = swap_chain2->GetFrameLatencyWaitableObject();
+        context->frame_latency_passed = false;
+        swap_chain2->Release();
+    } else {
+        context->dxgi_device->SetMaximumFrameLatency(1);
+    }
+    return S_OK;
+}
 
 static void build_directx_resources(vice_directx_renderer_context_t *context)
 {
@@ -75,8 +186,7 @@ static void build_directx_resources(vice_directx_renderer_context_t *context)
                 (void **)&context->d2d_factory
                 );
         if (FAILED(result)) {
-            vice_directx_impl_log_windows_error("D2D1CreateFactory1");
-            vice_directx_destroy_context_impl(context);
+            build_failed(context, "D2D1CreateFactory1", result);
             return;
         }
     }
@@ -110,27 +220,21 @@ static void build_directx_resources(vice_directx_renderer_context_t *context)
                 NULL,                               /* don't return resulting feature level */
                 &d3d_device_context
                 );
-        if (FAILED(result))
-        {
-            vice_directx_impl_log_windows_error("D3D11CreateDevice");
-            vice_directx_destroy_context_impl(context);
+        if (FAILED(result)) {
+            build_failed(context, "D3D11CreateDevice", result);
             return;
         }
 
         result = d3d_device->QueryInterface(__uuidof(ID3D11Device1), (void **)&context->d3d_device);
-        if (FAILED(result))
-        {
-            vice_directx_impl_log_windows_error("ID3D11Device1");
-            vice_directx_destroy_context_impl(context);
+        if (FAILED(result)) {
+            build_failed(context, "ID3D11Device1", result);
             return;
         }
         d3d_device->Release();
 
         result = d3d_device_context->QueryInterface(__uuidof(ID3D11DeviceContext1), (void **)&context->d3d_device_context);
-        if (FAILED(result))
-        {
-            vice_directx_impl_log_windows_error("ID3D11DeviceContext1");
-            vice_directx_destroy_context_impl(context);
+        if (FAILED(result)) {
+            build_failed(context, "ID3D11DeviceContext1", result);
             return;
         }
         d3d_device_context->Release();
@@ -140,10 +244,8 @@ static void build_directx_resources(vice_directx_renderer_context_t *context)
 
     if (!context->dxgi_device) {
         result = context->d3d_device->QueryInterface(__uuidof(IDXGIDevice), (void **)&context->dxgi_device);
-        if (FAILED(result))
-        {
-            vice_directx_impl_log_windows_error("QueryInterface IDXGIDevice");
-            vice_directx_destroy_context_impl(context);
+        if (FAILED(result)) {
+            build_failed(context, "QueryInterface IDXGIDevice", result);
             return;
         }
     }
@@ -152,10 +254,8 @@ static void build_directx_resources(vice_directx_renderer_context_t *context)
 
     if (!context->d2d_device) {
         result = context->d2d_factory->CreateDevice(context->dxgi_device, &context->d2d_device);
-        if (FAILED(result))
-        {
-            vice_directx_impl_log_windows_error("CreateDevice ID2D1Device");
-            vice_directx_destroy_context_impl(context);
+        if (FAILED(result)) {
+            build_failed(context, "CreateDevice ID2D1Device", result);
             return;
         }
 
@@ -164,10 +264,8 @@ static void build_directx_resources(vice_directx_renderer_context_t *context)
                 D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
                 &context->d2d_device_context
                 );
-        if (FAILED(result))
-        {
-            vice_directx_impl_log_windows_error("CreateDeviceContext ID2D1DeviceContext");
-            vice_directx_destroy_context_impl(context);
+        if (FAILED(result)) {
+            build_failed(context, "CreateDeviceContext ID2D1DeviceContext", result);
             return;
         }
     }
@@ -211,10 +309,8 @@ static void build_directx_resources(vice_directx_renderer_context_t *context)
 
     if (!context->dxgi_adapter) {
         result = context->dxgi_device->GetAdapter(&context->dxgi_adapter);
-        if (FAILED(result))
-        {
-            vice_directx_impl_log_windows_error("GetAdapter IDXGIAdapter");
-            vice_directx_destroy_context_impl(context);
+        if (FAILED(result)) {
+            build_failed(context, "GetAdapter IDXGIAdapter", result);
             return;
         }
     }
@@ -223,10 +319,8 @@ static void build_directx_resources(vice_directx_renderer_context_t *context)
 
     if (!context->dxgi_factory) {
         result = context->dxgi_adapter->GetParent(IID_PPV_ARGS(&context->dxgi_factory));
-        if (FAILED(result))
-        {
-            vice_directx_impl_log_windows_error("dxgi_factory");
-            vice_directx_destroy_context_impl(context);
+        if (FAILED(result)) {
+            build_failed(context, "dxgi_factory", result);
             return;
         }
     }
@@ -234,38 +328,11 @@ static void build_directx_resources(vice_directx_renderer_context_t *context)
     /* Now we need to create a swap chain for our hwnd */
 
     if (!context->d3d_swap_chain) {
-
-        DXGI_SWAP_CHAIN_DESC1 swap_chain_desc = { 0 };
-        swap_chain_desc.Width                 = 0;                                /* use automatic sizing */
-        swap_chain_desc.Height                = 0;
-        swap_chain_desc.Format                = DXGI_FORMAT_B8G8R8A8_UNORM;       /* this is the most common swapchain format */
-        swap_chain_desc.Stereo                = false;
-        swap_chain_desc.SampleDesc.Count      = 1;                                /* don't use multi-sampling */
-        swap_chain_desc.SampleDesc.Quality    = 0;
-        swap_chain_desc.BufferUsage           = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        swap_chain_desc.BufferCount           = 2;                                /* use double buffering to enable flip */
-        swap_chain_desc.Scaling               = DXGI_SCALING_STRETCH;
-        swap_chain_desc.SwapEffect            = DXGI_SWAP_EFFECT_DISCARD;
-        swap_chain_desc.Flags                 = 0;
-
-        result =
-            context->dxgi_factory->CreateSwapChainForHwnd(
-                context->d3d_device,
-                context->window,
-                &swap_chain_desc,
-                NULL,                       /* Windowed swap chain */
-                NULL,                       /* Don't restrict output device */
-                &context->d3d_swap_chain
-            );
-        if (FAILED(result))
-        {
-            vice_directx_impl_log_windows_error("d3d_swap_chain");
-            vice_directx_destroy_context_impl(context);
+        result = create_swap_chain(context);
+        if (FAILED(result)) {
+            build_failed(context, "CreateSwapChainForHwnd", result);
             return;
         }
-
-        /* Ensure that DXGI doesn't queue more than one frame at a time. */
-        context->dxgi_device->SetMaximumFrameLatency(1);
     }
 
     /*
@@ -276,10 +343,8 @@ static void build_directx_resources(vice_directx_renderer_context_t *context)
 
     if (!context->dxgi_surface && context->d3d_swap_chain) {
         result = context->d3d_swap_chain->GetBuffer(0, IID_PPV_ARGS(&context->dxgi_surface));
-        if (FAILED(result))
-        {
-            vice_directx_impl_log_windows_error("dxgi_surface");
-            vice_directx_destroy_context_impl(context);
+        if (FAILED(result)) {
+            build_failed(context, "dxgi_surface", result);
             return;
         }
     }
@@ -303,28 +368,81 @@ static void build_directx_resources(vice_directx_renderer_context_t *context)
                 bitmap_properties,
                 &context->dxgi_bitmap
                 );
-        if (FAILED(result))
-        {
-            vice_directx_impl_log_windows_error("dxgi_bitmap");
-            vice_directx_destroy_context_impl(context);
+        if (FAILED(result)) {
+            build_failed(context, "dxgi_bitmap", result);
             return;
         }
     }
 }
 
-static void destroy_size_dependent_resources(vice_directx_renderer_context_t *context)
+/** \brief Release everything that refers to the buffers of the swap chain */
+static void release_swap_chain_buffers(vice_directx_renderer_context_t *context)
 {
+    if (context->d2d_device_context) {
+        context->d2d_device_context->SetTarget(NULL);
+    }
     DX_RELEASE(context->dxgi_bitmap);
     DX_RELEASE(context->dxgi_surface);
+    DX_RELEASE(context->backbuffer_view);
+
+    /* DirectX defers the destruction of objects, but we need it to happen now */
+    if (context->d3d_device_context) {
+        context->d3d_device_context->ClearState();
+        context->d3d_device_context->Flush();
+    }
+}
+
+static void destroy_size_dependent_resources(vice_directx_renderer_context_t *context)
+{
+    release_swap_chain_buffers(context);
+
+    if (context->frame_latency_event) {
+        CloseHandle(context->frame_latency_event);
+        context->frame_latency_event = NULL;
+    }
     DX_RELEASE(context->d3d_swap_chain);
     DX_RELEASE(context->dxgi_factory);
     DX_RELEASE(context->dxgi_adapter);
+
+    /* A window can't have two flip model swap chains, so really get rid of it */
+    if (context->d3d_device_context) {
+        context->d3d_device_context->Flush();
+    }
+}
+
+/** \brief Adapt the swap chain to the new size of the window */
+static void resize_swap_chain(vice_directx_renderer_context_t *context)
+{
+    HRESULT result;
+
+    if (!context->d3d_swap_chain) {
+        return;
+    }
+
+    release_swap_chain_buffers(context);
+    result = context->d3d_swap_chain->ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, context->swap_chain_flags);
+    if (FAILED(result)) {
+        log_failure(context, "ResizeBuffers", result);
+        destroy_size_dependent_resources(context);
+    }
+}
+
+static void destroy_crt_image(vice_directx_renderer_context_t *context)
+{
+    DX_RELEASE(context->crt_image_bitmap);
+    DX_RELEASE(context->crt_image_view);
 }
 
 static void destroy_device_dependent_resources(vice_directx_renderer_context_t *context)
 {
     DX_RELEASE(context->render_bitmap);
     DX_RELEASE(context->previous_frame_render_bitmap);
+
+    destroy_crt_image(context);
+    DX_RELEASE(context->crt_vertex_shader);
+    DX_RELEASE(context->crt_pixel_shader);
+    DX_RELEASE(context->crt_constants);
+    DX_RELEASE(context->crt_sampler);
 
     DX_RELEASE(context->d2d_effect_scale);
     DX_RELEASE(context->d2d_effect_combine);
@@ -388,7 +506,7 @@ static void build_render_bitmap(vice_directx_renderer_context_t *context, backbu
                     &context->render_bitmap);
 
             if (FAILED(result)) {
-                vice_directx_impl_log_windows_error("CreateBitmap1");
+                log_failure(context, "CreateBitmap", result);
                 return;
             }
 
@@ -408,7 +526,7 @@ static void build_render_bitmap(vice_directx_renderer_context_t *context, backbu
                 backbuffer->pixel_data,
                 backbuffer->width * 4);
         if (FAILED(result)) {
-            vice_directx_impl_log_windows_error("CopyFromMemory");
+            log_failure(context, "CopyFromMemory", result);
             DX_RELEASE(context->render_bitmap);
             return;
         }
@@ -417,6 +535,7 @@ static void build_render_bitmap(vice_directx_renderer_context_t *context, backbu
 
 static void recalculate_layout(video_canvas_t *canvas, vice_directx_renderer_context_t *context)
 {
+    int rotate = canvas->videoconfig->rotate;
     float scale_x;
     float scale_y;
     D2D1_SIZE_U  viewport_size_ddp;
@@ -442,6 +561,10 @@ static void recalculate_layout(video_canvas_t *canvas, vice_directx_renderer_con
             emulated_aspect *= canvas->videoconfig->aspect_ratio;
         }
 
+        if (rotate) {
+            emulated_aspect = 1.0f / emulated_aspect;
+        }
+
         if (emulated_aspect < viewport_aspect) {
             scale_x = emulated_aspect / viewport_aspect;
             scale_y = 1.0f;
@@ -461,6 +584,11 @@ static void recalculate_layout(video_canvas_t *canvas, vice_directx_renderer_con
     } else {
         context->window_min_width = context->bitmap_width;
         context->window_min_height = context->bitmap_height;
+    }
+    if (rotate) {
+        unsigned int swap = context->window_min_width;
+        context->window_min_width = context->window_min_height;
+        context->window_min_height = swap;
     }
 
     /* These values aren't used anywhere other than here in this renderer */
@@ -495,6 +623,234 @@ static void recalculate_layout(video_canvas_t *canvas, vice_directx_renderer_con
     context->render_dest_rect.bottom = canvas->screen_origin_y + canvas->screen_display_h;
 }
 
+/** \brief Compile the CRT shader
+ *
+ * The compiler is a part of Windows since 8.1. It is loaded on demand, so VICE
+ * still starts without it.
+ */
+static HRESULT build_crt_shader(vice_directx_renderer_context_t *context)
+{
+    HRESULT result;
+    HMODULE library;
+    pD3DCompile compile;
+    ID3DBlob *code = NULL;
+    ID3DBlob *messages = NULL;
+
+    library = LoadLibraryExA("d3dcompiler_47.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!library) {
+        return HRESULT_FROM_WIN32(GetLastError());
+    }
+    compile = (pD3DCompile)(void *)GetProcAddress(library, "D3DCompile");
+    if (!compile) {
+        result = HRESULT_FROM_WIN32(GetLastError());
+        FreeLibrary(library);
+        return result;
+    }
+
+    result = compile(crt_shader_source, sizeof(crt_shader_source) - 1, "crt", NULL, NULL,
+                     "vs_main", "vs_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &messages);
+    if (SUCCEEDED(result)) {
+        result = context->d3d_device->CreateVertexShader(
+                code->GetBufferPointer(), code->GetBufferSize(), NULL, &context->crt_vertex_shader);
+    }
+    DX_RELEASE(code);
+
+    if (SUCCEEDED(result)) {
+        DX_RELEASE(messages);
+        result = compile(crt_shader_source, sizeof(crt_shader_source) - 1, "crt", NULL, NULL,
+                         "ps_main", "ps_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &messages);
+    }
+    if (SUCCEEDED(result)) {
+        result = context->d3d_device->CreatePixelShader(
+                code->GetBufferPointer(), code->GetBufferSize(), NULL, &context->crt_pixel_shader);
+    }
+    if (FAILED(result) && messages) {
+        log_error(LOG_DEFAULT, "CRT shader: %s", (const char *)messages->GetBufferPointer());
+    }
+    DX_RELEASE(code);
+    DX_RELEASE(messages);
+    FreeLibrary(library);
+
+    if (SUCCEEDED(result)) {
+        D3D11_BUFFER_DESC desc = { 0 };
+        desc.ByteWidth = sizeof(crt_shader_constants_t);
+        desc.Usage     = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        result = context->d3d_device->CreateBuffer(&desc, NULL, &context->crt_constants);
+    }
+    if (SUCCEEDED(result)) {
+        D3D11_SAMPLER_DESC desc = { };
+        desc.Filter         = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+        desc.AddressU       = D3D11_TEXTURE_ADDRESS_CLAMP;
+        desc.AddressV       = D3D11_TEXTURE_ADDRESS_CLAMP;
+        desc.AddressW       = D3D11_TEXTURE_ADDRESS_CLAMP;
+        desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
+        desc.MaxAnisotropy  = 1;
+        result = context->d3d_device->CreateSamplerState(&desc, &context->crt_sampler);
+    }
+    return result;
+}
+
+/** \brief Create the unscaled image that Direct2D draws and the CRT shader reads */
+static HRESULT build_crt_image(vice_directx_renderer_context_t *context)
+{
+    HRESULT result;
+    ID3D11Texture2D *texture = NULL;
+    IDXGISurface *surface = NULL;
+    D3D11_TEXTURE2D_DESC desc = { 0 };
+
+    desc.Width            = context->bitmap_width;
+    desc.Height           = context->bitmap_height;
+    desc.MipLevels        = 1;
+    desc.ArraySize        = 1;
+    desc.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage            = D3D11_USAGE_DEFAULT;
+    desc.BindFlags        = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+
+    result = context->d3d_device->CreateTexture2D(&desc, NULL, &texture);
+    if (SUCCEEDED(result)) {
+        result = context->d3d_device->CreateShaderResourceView(texture, NULL, &context->crt_image_view);
+    }
+    if (SUCCEEDED(result)) {
+        result = texture->QueryInterface(__uuidof(IDXGISurface), (void **)&surface);
+    }
+    if (SUCCEEDED(result)) {
+        result =
+            context->d2d_device_context->CreateBitmapFromDxgiSurface(
+                surface,
+                D2D1::BitmapProperties1(
+                    D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)
+                    ),
+                &context->crt_image_bitmap
+                );
+    }
+    DX_RELEASE(surface);
+    DX_RELEASE(texture);
+
+    context->crt_image_width  = context->bitmap_width;
+    context->crt_image_height = context->bitmap_height;
+    return result;
+}
+
+/** \brief Prepare the CRT shader for the current frame
+ *
+ * \return false if the shader can't be used on this system
+ */
+static bool prepare_crt_shader(vice_directx_renderer_context_t *context)
+{
+    HRESULT result = S_OK;
+
+    if (context->crt_unavailable) {
+        return false;
+    }
+
+    if (!context->crt_sampler) {
+        result = build_crt_shader(context);
+    }
+    if (SUCCEEDED(result) && !context->backbuffer_view) {
+        ID3D11Texture2D *texture;
+        result = context->d3d_swap_chain->GetBuffer(0, IID_PPV_ARGS(&texture));
+        if (SUCCEEDED(result)) {
+            result = context->d3d_device->CreateRenderTargetView(texture, NULL, &context->backbuffer_view);
+            texture->Release();
+        }
+    }
+    if (SUCCEEDED(result)) {
+        if (context->crt_image_width != context->bitmap_width || context->crt_image_height != context->bitmap_height) {
+            destroy_crt_image(context);
+        }
+        if (!context->crt_image_bitmap) {
+            result = build_crt_image(context);
+        }
+    }
+
+    if (FAILED(result)) {
+        /* When the GPU is gone it is not the fault of the shader, try again later */
+        if (SUCCEEDED(context->d3d_device->GetDeviceRemovedReason())) {
+            vice_directx_impl_log_hresult("CRT shader", result);
+            log_warning(LOG_DEFAULT, "The CRT shader is not available, using bicubic filtering instead.");
+            context->crt_unavailable = true;
+        }
+        return false;
+    }
+    return true;
+}
+
+/** \brief Draw the image prepared by Direct2D to the window using the CRT shader */
+static void render_crt(vice_directx_renderer_context_t *context, int flipx, int flipy, int rotate, int rows_per_line)
+{
+    ID3D11DeviceContext1 *d3d = context->d3d_device_context;
+    const D2D1_RECT_F *dest = &context->render_dest_rect;
+    float width  = dest->right - dest->left;
+    float height = dest->bottom - dest->top;
+    float background[4] = {
+        context->render_bg_colour.r, context->render_bg_colour.g, context->render_bg_colour.b, 1.0f
+    };
+    float sign_u = flipx ? -1.0f : 1.0f;
+    float sign_v = flipy ? -1.0f : 1.0f;
+    crt_shader_constants_t constants = { };
+    D3D11_VIEWPORT viewport = { dest->left, dest->top, width, height, 0.0f, 1.0f };
+    ID3D11ShaderResourceView *no_view = NULL;
+    float stripe;
+
+    if (rotate) {
+        /* clockwise: the top of the image is on the right */
+        constants.map_u[1] = sign_u;
+        constants.map_u[2] = flipx ? 1.0f : 0.0f;
+        constants.map_v[0] = -sign_v;
+        constants.map_v[2] = flipy ? 0.0f : 1.0f;
+    } else {
+        constants.map_u[0] = sign_u;
+        constants.map_u[2] = flipx ? 1.0f : 0.0f;
+        constants.map_v[1] = sign_v;
+        constants.map_v[2] = flipy ? 1.0f : 0.0f;
+    }
+    constants.dest_origin[0]  = dest->left;
+    constants.dest_origin[1]  = dest->top;
+    constants.dest_size[0]    = width;
+    constants.dest_size[1]    = height;
+    constants.source_size[0]  = context->bitmap_width;
+    constants.source_size[1]  = context->bitmap_height;
+    constants.rows_per_line   = rows_per_line;
+    constants.lines           = (float)context->bitmap_height / rows_per_line;
+    constants.pixels_per_line = (rotate ? width : height) / constants.lines;
+    stripe = floorf((rotate ? height : width) / 1280.0f + 0.5f);
+    constants.mask_stripe     = stripe < 1.0f ? 1.0f : stripe;
+    constants.rotated         = rotate;
+
+    /* Direct2D uses the same device context, so set up everything */
+    d3d->ClearState();
+    d3d->UpdateSubresource(context->crt_constants, 0, NULL, &constants, 0, 0);
+    d3d->ClearRenderTargetView(context->backbuffer_view, background);
+    d3d->OMSetRenderTargets(1, &context->backbuffer_view, NULL);
+    d3d->RSSetViewports(1, &viewport);
+    d3d->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    d3d->VSSetShader(context->crt_vertex_shader, NULL, 0);
+    d3d->PSSetShader(context->crt_pixel_shader, NULL, 0);
+    d3d->PSSetConstantBuffers(0, 1, &context->crt_constants);
+    d3d->PSSetSamplers(0, 1, &context->crt_sampler);
+    d3d->PSSetShaderResources(0, 1, &context->crt_image_view);
+    d3d->Draw(3, 0);
+    d3d->PSSetShaderResources(0, 1, &no_view);
+}
+
+/** \brief Wait until the display is ready for another frame
+ *
+ * Doing this first, instead of blocking in Present, keeps the latency low.
+ */
+static void wait_for_display(vice_directx_renderer_context_t *context)
+{
+    RENDER_LOCK();
+    /* Every successful wait has to be followed by a Present before the next one */
+    if (context->frame_latency_event && !context->frame_latency_passed) {
+        context->frame_latency_passed =
+            WaitForSingleObject(context->frame_latency_event, FRAME_LATENCY_TIMEOUT) == WAIT_OBJECT_0;
+    }
+    RENDER_UNLOCK();
+}
+
 void vice_directx_impl_async_render(void *job_data, void *pool_data)
 {
     render_job_t job = (render_job_t)vice_ptr_to_int(job_data);
@@ -505,7 +861,15 @@ void vice_directx_impl_async_render(void *job_data, void *pool_data)
     bool interlaced;
     int vsync = canvas->videoconfig->vsync;
     int filter = canvas->videoconfig->glfilter;
-    int flipidx = canvas->videoconfig->flipx | (canvas->videoconfig->flipy << 1);
+    int flipx = canvas->videoconfig->flipx;
+    int flipy = canvas->videoconfig->flipy;
+    int rotate;
+    int rows_per_line;
+    bool use_crt_shader;
+    UINT present_flags = 0;
+    float image_width;
+    float image_height;
+    D2D1::Matrix3x2F transform = D2D1::Matrix3x2F::Identity();
     DXGI_PRESENT_PARAMETERS present_parameters = { 0 };
 
     if (job == render_thread_init) {
@@ -524,14 +888,24 @@ void vice_directx_impl_async_render(void *job_data, void *pool_data)
         return;
     }
 
+    wait_for_display(context);
+
     CANVAS_LOCK();
+    RENDER_LOCK();
+
+    if (!context->render_queue || !context->window) {
+        /* The window has been closed in the meantime */
+        RENDER_UNLOCK();
+        CANVAS_UNLOCK();
+        return;
+    }
 
     if (context->resized) {
-        destroy_size_dependent_resources(context);
+        resize_swap_chain(context);
         context->resized = false;
     }
 
-    RENDER_LOCK();
+    build_directx_resources(context);
 
     /*
      * Update the bitmaps. All need to be processed for correct interlace rendering,
@@ -544,8 +918,9 @@ void vice_directx_impl_async_render(void *job_data, void *pool_data)
         render_queue_return_to_pool(context->render_queue, backbuffer);
     }
 
-    build_directx_resources(context);
-
+    rotate = canvas->videoconfig->rotate;
+    /* When interlaced, the rows in between are the lines of the other field */
+    rows_per_line = context->interlaced || canvas->videoconfig->scaley < 1 ? 1 : canvas->videoconfig->scaley;
     recalculate_layout(canvas, context);
 
     interlaced = context->interlaced;
@@ -558,8 +933,13 @@ void vice_directx_impl_async_render(void *job_data, void *pool_data)
         return;
     }
 
+    use_crt_shader = false;
+    if (filter == VIDEO_GLFILTER_CRT && context->render_bitmap) {
+        use_crt_shader = prepare_crt_shader(context);
+    }
+
     /* Each frame, set the backbuffer bitmap as the Direct2D render target. */
-    context->d2d_device_context->SetTarget(context->dxgi_bitmap);
+    context->d2d_device_context->SetTarget(use_crt_shader ? context->crt_image_bitmap : context->dxgi_bitmap);
 
     context->d2d_device_context->BeginDraw();
     context->d2d_device_context->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -584,72 +964,88 @@ void vice_directx_impl_async_render(void *job_data, void *pool_data)
         context->d2d_effect_scale->SetInputEffect(0, context->d2d_effect_strip_alpha);
     }
 
-    context->d2d_effect_scale->SetValue(
-        2, /* D2D1_SCALE_PROP_INTERPOLATION_MODE, For some reason this enum value isn't picked up on msys */
-        filter == 0
-            ? 0   /* D2D1_SCALE_INTERPOLATION_MODE_NEAREST_NEIGHBOR */
-            : filter == 2
-                ? 5 /* D2D1_SCALE_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC */
-                : 1 /* D2D1_SCALE_INTERPOLATION_MODE_LINEAR */
-        );
-    context->d2d_effect_scale->SetValue(
-        0, /* D2D1_SCALE_PROP_SCALE, For some reason this enum value isn't picked up on msys */
-        D2D1::Vector2F(
-            (float)(context->render_dest_rect.right - context->render_dest_rect.left) / context->bitmap_width,
-            (float)(context->render_dest_rect.bottom - context->render_dest_rect.top) / context->bitmap_height
-            )
-        );
+    if (use_crt_shader) {
+        /* The shader does the scaling, flipping and rotation */
+        image_width  = context->bitmap_width;
+        image_height = context->bitmap_height;
+    } else {
+        /* Size of the image on the screen, before it gets rotated */
+        image_width  = context->render_dest_rect.right - context->render_dest_rect.left;
+        image_height = context->render_dest_rect.bottom - context->render_dest_rect.top;
+        if (rotate) {
+            float swap = image_width;
+            image_width = image_height;
+            image_height = swap;
+        }
 
-    /* FIXME: add support for rotate */
-
-    switch (flipidx) {
-        default:
-        case 0:
-            context->d2d_device_context->SetTransform(
-                D2D1::Matrix3x2F::Translation(
-                    context->render_dest_rect.left,
-                    context->render_dest_rect.top
-                    )
-            );
-            break;
-        case 1:
-            context->d2d_device_context->SetTransform(
-                D2D1::Matrix3x2F(-1,0,0,1,0,0) *
-                D2D1::Matrix3x2F::Translation(
-                    context->render_dest_rect.right,
-                    context->render_dest_rect.top
-                    )
-            );
-            break;
-        case 2:
-            context->d2d_device_context->SetTransform(
-                D2D1::Matrix3x2F(1,0,0,-1,0,0) *
-                D2D1::Matrix3x2F::Translation(
-                    context->render_dest_rect.left,
-                    context->render_dest_rect.bottom
-                    )
-            );
-            break;
-        case 3:
-            context->d2d_device_context->SetTransform(
-                D2D1::Matrix3x2F(-1,0,0,-1,0,0) *
-                D2D1::Matrix3x2F::Translation(
-                    context->render_dest_rect.right,
-                    context->render_dest_rect.bottom
-                    )
-            );
-            break;
+        if (flipx) {
+            transform = transform * D2D1::Matrix3x2F(-1, 0, 0, 1, image_width, 0);
+        }
+        if (flipy) {
+            transform = transform * D2D1::Matrix3x2F(1, 0, 0, -1, 0, image_height);
+        }
+        if (rotate) {
+            /* 90 degrees clockwise */
+            transform = transform * D2D1::Matrix3x2F(0, 1, -1, 0, image_height, 0);
+        }
+        transform = transform * D2D1::Matrix3x2F::Translation(
+                context->render_dest_rect.left,
+                context->render_dest_rect.top
+                );
     }
-    context->d2d_device_context->DrawImage(context->d2d_effect_scale);
+
+    if (context->render_bitmap) {
+        context->d2d_effect_scale->SetValue(
+            2, /* D2D1_SCALE_PROP_INTERPOLATION_MODE, For some reason this enum value isn't picked up on msys */
+            (use_crt_shader || filter == VIDEO_GLFILTER_NEAREST)
+                ? 0   /* D2D1_SCALE_INTERPOLATION_MODE_NEAREST_NEIGHBOR */
+                : filter == VIDEO_GLFILTER_BILINEAR
+                    ? 1 /* D2D1_SCALE_INTERPOLATION_MODE_LINEAR */
+                    : 5 /* D2D1_SCALE_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC */
+            );
+        context->d2d_effect_scale->SetValue(
+            0, /* D2D1_SCALE_PROP_SCALE, For some reason this enum value isn't picked up on msys */
+            D2D1::Vector2F(
+                image_width / context->bitmap_width,
+                image_height / context->bitmap_height
+                )
+            );
+
+        context->d2d_device_context->SetTransform(transform);
+        context->d2d_device_context->DrawImage(context->d2d_effect_scale);
+    }
 
     result = context->d2d_device_context->EndDraw();
 
-    if (result == D2DERR_RECREATE_TARGET) {
-        printf("Must recreate resources\n");
-        destroy_size_dependent_resources(context);
-        destroy_device_dependent_resources(context);
-    } else {
-        context->d3d_swap_chain->Present1(vsync ? 1 : 0, 0, &present_parameters);
+    if (FAILED(result)) {
+        log_failure(context, "EndDraw", result);
+    }
+
+    if (result != D2DERR_RECREATE_TARGET) {
+        if (use_crt_shader) {
+            render_crt(context, flipx, flipy, rotate, rows_per_line);
+        }
+
+        if (!vsync && (context->swap_chain_flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING)) {
+            present_flags |= DXGI_PRESENT_ALLOW_TEARING;
+        }
+        result = context->d3d_swap_chain->Present1(vsync ? 1 : 0, present_flags, &present_parameters);
+        context->frame_latency_passed = false;
+
+        if (SUCCEEDED(result)) {
+            context->last_failure = NULL;
+        } else {
+            log_failure(context, "Present", result);
+        }
+    }
+
+    if (FAILED(result)) {
+        /* Usually the GPU has been reset or its driver updated, start over with the next frame */
+        HRESULT reason = context->d3d_device->GetDeviceRemovedReason();
+        if (FAILED(reason)) {
+            log_failure(context, "Direct3D device removed", reason);
+        }
+        vice_directx_destroy_context_impl(context);
     }
 
     RENDER_UNLOCK();
@@ -660,21 +1056,27 @@ void vice_directx_impl_async_render(void *job_data, void *pool_data)
  */
 void vice_directx_impl_log_windows_error(const char *prefix)
 {
-    char *error_message;
-    DWORD last_error = GetLastError();
+    vice_directx_impl_log_hresult(prefix, HRESULT_FROM_WIN32(GetLastError()));
+}
+
+/** \brief Log the error returned by a DirectX call */
+void vice_directx_impl_log_hresult(const char *prefix, HRESULT result)
+{
+    char *error_message = NULL;
 
     FormatMessageA(
         FORMAT_MESSAGE_ALLOCATE_BUFFER |
             FORMAT_MESSAGE_FROM_SYSTEM |
             FORMAT_MESSAGE_IGNORE_INSERTS,
         NULL,
-        last_error,
+        (DWORD)result,
         MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US),
         (LPSTR)&error_message,
         0,
         NULL);
 
-    log_error(LOG_DEFAULT, "%s: %s", prefix, error_message);
+    log_error(LOG_DEFAULT, "%s: %s (0x%08lx)", prefix,
+              error_message ? error_message : "unknown error", (unsigned long)result);
 
     LocalFree(error_message);
 }

@@ -12542,7 +12542,8 @@ Integer specifying the OpenGL aspect mode.
 @vindex VICIIGLFilter
 @item VICIIGLFilter
 Integer specifying the OpenGL filtering mode.
-(0: nearest neighbour, 1: bilinear, 2: bicubic)
+(0: nearest neighbour, 1: bilinear, 2: bicubic, 3: CRT shader, which needs the
+GTK3 version on Windows)
 
 @vindex VICIIFlipX
 @item VICIIFlipX
@@ -12738,7 +12739,7 @@ Set the aspect ratio
 
 @findex -VICIIglfilter
 @item -VICIIglfilter <mode>
-Set OpenGL (or Direct-X) filtering mode (0 = nearest, 1 = linear, 2 = bicubic)
+Set OpenGL (or Direct-X) filtering mode (0 = nearest, 1 = linear, 2 = bicubic, 3 = CRT shader, Windows GTK3 only)
 (@code{VICIIglfilter}).
 
 @findex -VICIIflipx, +VICIIflipx
@@ -14285,7 +14286,8 @@ Integer specifying the OpenGL aspect mode.
 @vindex VDCGLFilter
 @item VDCGLFilter
 Integer specifying the OpenGL filtering mode.
-(0: nearest neighbour, 1: bilinear, 2: bicubic)
+(0: nearest neighbour, 1: bilinear, 2: bicubic, 3: CRT shader, which needs the
+GTK3 version on Windows)
 
 @vindex VDCFlipX
 @item VDCFlipX
@@ -14448,7 +14450,7 @@ Set the aspect ratio
 
 @findex -VDCglfilter
 @item -VDCglfilter <mode>
-Set OpenGL (or Direct-X) filtering mode (0 = nearest, 1 = linear, 2 = bicubic)
+Set OpenGL (or Direct-X) filtering mode (0 = nearest, 1 = linear, 2 = bicubic, 3 = CRT shader, Windows GTK3 only)
 (@code{VDCglfilter}).
 
 @findex -VDCflipx, +VDCflipx
@@ -16300,7 +16302,8 @@ Integer specifying the OpenGL aspect mode.
 @vindex VICGLFilter
 @item VICGLFilter
 Integer specifying the OpenGL filtering mode.
-(0: nearest neighbour, 1: bilinear, 2: bicubic)
+(0: nearest neighbour, 1: bilinear, 2: bicubic, 3: CRT shader, which needs the
+GTK3 version on Windows)
 
 @vindex VICFlipX
 @item VICFlipX
@@ -16479,7 +16482,7 @@ Set the aspect ratio
 
 @findex -VICglfilter
 @item -VICglfilter <mode>
-Set OpenGL (or Direct-X) filtering mode (0 = nearest, 1 = linear, 2 = bicubic)
+Set OpenGL (or Direct-X) filtering mode (0 = nearest, 1 = linear, 2 = bicubic, 3 = CRT shader, Windows GTK3 only)
 (@code{VICglfilter}).
 
 @findex -VICflipx, +VICflipx
@@ -16929,7 +16932,8 @@ Integer specifying the OpenGL aspect mode.
 @vindex TEDGLFilter
 @item TEDGLFilter
 Integer specifying the OpenGL filtering mode.
-(0: nearest neighbour, 1: bilinear, 2: bicubic)
+(0: nearest neighbour, 1: bilinear, 2: bicubic, 3: CRT shader, which needs the
+GTK3 version on Windows)
 
 @vindex TEDFlipX
 @item TEDFlipX
@@ -17091,7 +17095,7 @@ Set the aspect ratio
 
 @findex -TEDglfilter
 @item -TEDglfilter <mode>
-Set OpenGL (or Direct-X) filtering mode (0 = nearest, 1 = linear, 2 = bicubic)
+Set OpenGL (or Direct-X) filtering mode (0 = nearest, 1 = linear, 2 = bicubic, 3 = CRT shader, Windows GTK3 only)
 (@code{TEDglfilter}).
 
 @findex -TEDflipx, +TEDflipx
@@ -17602,7 +17606,8 @@ Integer specifying the OpenGL aspect mode.
 @vindex CrtcGLFilter
 @item CrtcGLFilter
 Integer specifying the OpenGL filtering mode.
-(0: nearest neighbour, 1: bilinear, 2: bicubic)
+(0: nearest neighbour, 1: bilinear, 2: bicubic, 3: CRT shader, which needs the
+GTK3 version on Windows)
 
 @vindex CrtcFlipX
 @item CrtcFlipX
@@ -17756,7 +17761,7 @@ Set the aspect ratio
 
 @findex -Crtcglfilter
 @item -Crtcglfilter <mode>
-Set OpenGL (or Direct-X) filtering mode (0 = nearest, 1 = linear, 2 = bicubic)
+Set OpenGL (or Direct-X) filtering mode (0 = nearest, 1 = linear, 2 = bicubic, 3 = CRT shader, Windows GTK3 only)
 (@code{Crtcglfilter}).
 
 @findex -Crtcflipx, +Crtcflipx

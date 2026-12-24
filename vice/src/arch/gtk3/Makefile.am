@@ -165,6 +165,7 @@ EXTRA_DIST = \
 	actions-vsid.h \
 	archdep.h \
 	debug_gtk3.h \
+	directx_crt_shader.h \
 	directx_renderer.h \
 	directx_renderer_impl.h \
 	hotkeys.h \

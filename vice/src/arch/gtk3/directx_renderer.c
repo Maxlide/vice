@@ -185,6 +185,8 @@ static void on_widget_unrealized(GtkWidget *widget, gpointer data)
     context_t *context = canvas->renderer_context;
 
     CANVAS_LOCK();
+    /* The render thread might still be drawing */
+    RENDER_LOCK();
 
     vice_directx_destroy_context_impl(context);
 
@@ -196,6 +198,7 @@ static void on_widget_unrealized(GtkWidget *widget, gpointer data)
     render_queue_destroy(context->render_queue);
     context->render_queue = NULL;
 
+    RENDER_UNLOCK();
     CANVAS_UNLOCK();
 }
 

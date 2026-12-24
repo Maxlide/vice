@@ -53,6 +53,9 @@ static const vice_gtk3_radiogroup_entry_t filters[] = {
     { "Nearest neighbor",   VIDEO_GLFILTER_NEAREST  },
     { "Bilinear",           VIDEO_GLFILTER_BILINEAR  },
     { "Bicubic",            VIDEO_GLFILTER_BICUBIC  },
+#ifdef WINDOWS_COMPILE
+    { "CRT shader",         VIDEO_GLFILTER_CRT  },
+#endif
     { NULL,                 -1 }
 };
 
