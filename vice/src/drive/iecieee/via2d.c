@@ -228,6 +228,18 @@ static void store_prb(via_context_t *via_context, uint8_t byte, uint8_t poldpb,
     /* vice track numbering starts with 2... we need the real, physical track number */
     track_number = drv->current_half_track - 2;
 
+    if (drv->stepper_moved) {
+        /* The drive CPU may have been stopped between reading port B and writing
+           it back, for example in the idle loop which updates the LED. It then
+           writes the stepper bits from before the head was moved, see
+           drive_set_last_read(). Keep the ones that match the head. */
+        drv->stepper_moved = 0;
+        if (!(byte & 4)) {
+            byte = (byte & ~3) | (track_number & 3);
+            via_context->via[VIA_PRB] = (via_context->via[VIA_PRB] & ~3) | (track_number & 3);
+        }
+    }
+
     /* the new coil line activated */
     new_stepper_position = byte & 3;
 
@@ -434,6 +446,7 @@ static void reset(via_context_t *via_context)
     via2p = (drivevia2_context_t *)(via_context->prv);
 
     via2p->drive->led_status = 1;
+    via2p->drive->stepper_moved = 0;
     drive_update_ui_status();
 }
 

@@ -270,6 +270,10 @@ typedef struct drive_s {
     CLOCK stepper_last_change_clk;
     int stepper_new_position;
 
+    /* set after the head was moved without the DOS knowing about it, until the
+       next write to port B of VIA2 */
+    int stepper_moved;
+
     /* Disk side.  */
     unsigned int side;
 

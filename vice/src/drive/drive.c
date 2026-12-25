@@ -71,6 +71,7 @@
 #include "sound.h"
 #include "types.h"
 #include "uiapi.h"
+#include "via.h"
 #include "ds1216e.h"
 #include "drive-sound.h"
 #include "p64.h"
@@ -150,6 +151,25 @@ void drive_set_last_read(unsigned int track, unsigned int sector, uint8_t *buffe
     }
     /* TODO: drive 1 ? */
     drive_set_half_track(track * 2, side, drive);
+
+    /* The head was moved without the DOS knowing about it, so the stepper motor
+       bits in port B of VIA2 must be updated to match the new position. If they
+       don't match, the head jumps to a wrong track on the next access, and
+       loaders that step relative to the current track fail. */
+    if (unit->type == DRIVE_TYPE_1540
+        || unit->type == DRIVE_TYPE_1541
+        || unit->type == DRIVE_TYPE_1541II
+        || unit->type == DRIVE_TYPE_1570
+        || unit->type == DRIVE_TYPE_1571
+        || unit->type == DRIVE_TYPE_1571CR
+        || unit->type == DRIVE_TYPE_2031) {
+        uint8_t stepper = (drive->current_half_track - 2) & 3;
+
+        unit->via2->via[VIA_PRB] = (unit->via2->via[VIA_PRB] & ~3) | stepper;
+        unit->via2->oldpb = (unit->via2->oldpb & ~3) | stepper;
+        /* the DOS may be about to write back the old value, see via2d.c */
+        drive->stepper_moved = 1;
+    }
 
     /* FIXME: handle all drives here */
     if (unit->type == DRIVE_TYPE_1540
